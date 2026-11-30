@@ -98,10 +98,10 @@ class Tracker:
     def interval(self):
         return self._interval or self.cfg.watch_interval_seconds
 
-    def _import(self, write_unchanged, rebuild=False):
+    def _import(self, write_unchanged, rebuild=False, progress=None):
         with self.lock:
             return import_records(self.cfg, rebuild=rebuild, ignored=self.ignored,
-                                  write_unchanged=write_unchanged)
+                                  write_unchanged=write_unchanged, progress=progress)
 
     def _records_missing(self):
         if self.cfg.records_dir.is_dir():
@@ -176,13 +176,14 @@ class Tracker:
         self.check()
         self.version += 1
 
-    def rebuild(self):
-        """Rebuild every instance's runs.csv from the records folder."""
+    def rebuild(self, progress=None):
+        """Rebuild every instance's runs.csv from the records folder. progress(done, total): see
+        import_records."""
         with self.lock:
             if self._records_missing():
                 raise FileNotFoundError(self.warning)
             self.ignored.clear()
-            result = self._import(write_unchanged=True, rebuild=True)
+            result = self._import(write_unchanged=True, rebuild=True, progress=progress)
             self._snap = snapshot(self.cfg.records_dir)
             self._started = True
             self.warning = None

@@ -377,6 +377,9 @@ a.button:hover { text-decoration: none; }
 .phase-card h2 { margin: 0; }
 .phase-toggle { all: unset; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between;
   width: 100%; cursor: pointer; font: inherit; color: inherit; }
+/* Text beside a phase card's title (the End's easter egg); keeps the chevron on the right. */
+.phase-caption { margin: 0 auto 0 12px; font-size: 13px; font-weight: 400; color: var(--text-muted); }
+.phase-caption:empty { display: none; }
 .phase-toggle:focus-visible { outline: 2px solid var(--series-1); outline-offset: 4px; border-radius: 4px; }
 .phase-chevron { width: 16px; height: 16px; flex: none; color: var(--text-muted); transition: transform 0.15s; }
 .phase-toggle[aria-expanded="true"] .phase-chevron { transform: rotate(90deg); }
@@ -527,6 +530,15 @@ a.button:hover { text-decoration: none; }
 .score-table tr.cutoffs-row > td { padding: 4px 0 14px 1em; background: none; }
 .part-cutoffs .sub { margin: 4px 0 6px; }
 .part-cutoffs table { width: auto; min-width: 420px; }
+/* A bucket's dropdown: its part's cutoffs, and beside them its values. */
+.bucket-detail { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 32px; }
+.bucket-values-list { display: flex; flex-direction: column; gap: 10px; min-width: 260px; flex: 1; }
+.bucket-values-list .sub { margin: 4px 0 6px; }
+.bucket-values { width: auto; }
+.bucket-values tr { cursor: help; }
+.bucket-values td { padding-top: 3px; padding-bottom: 3px; }
+.bucket-equation { margin-top: 22px; }
+.bucket-equation h3 { margin: 0 0 4px; font-size: 15px; }
 .score-table tfoot td { border-top: 1px solid var(--border); padding-top: 8px; }
 .score-sum { font-variant-numeric: tabular-nums; line-height: 1.7; }
 .vars-table td.sym { white-space: nowrap; font-family: "Cambria Math", "STIX Two Math", "Times New Roman", serif; font-size: 16px; }

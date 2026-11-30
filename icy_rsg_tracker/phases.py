@@ -39,7 +39,8 @@ PICKAXES = ("minecraft:iron_pickaxe", "minecraft:diamond_pickaxe", "minecraft:ne
 # What runs.csv keeps as columns of their own: distances in blocks, times in ms.
 COLUMNS = (
     "spawn_to_structures",   # world spawn to each overworld structure entered in turn, to the last
-    "to_first_structure",    # nether enter to the first bastion or fortress
+    "to_first_structure",    # nether enter to structure 1: the first bastion or fortress (a fortress
+                             # passed through before the bastion, without rods, doesn't count)
     "bastion_time",          # in a bastion
     "first_to_last_rod",     # first blaze rod to the last (before leaving the nether)
     # For the performance model (model.py):
@@ -48,17 +49,45 @@ COLUMNS = (
                              # before the nether, only set once one was looted)
     "spawn_to_structure",    # world spawn to entering the seed-type structure (last_structure)
     "structure_to_portal",   # leaving the seed-type structure to the overworld nether portal
-    "bastion_to_fortress",   # leaving the bastion to entering the fortress
-    "fortress_to_stronghold",  # fortress to stronghold, in nether blocks (overworld blocks / 8)
+    "bastion_to_fortress",   # structure 1 to 2: leaving the bastion to entering the fortress
+                             # (fortress first: leaving the fortress to entering the bastion)
+    "fortress_to_stronghold",  # structure 2 to the stronghold, in nether blocks (overworld blocks / 8):
+                               # entering the fortress, or fortress first leaving the bastion
+    "obsidian_at_bastion_exit",  # obsidian held leaving the bastion (the inventory shown on the run
+                                 # page: without a bastion, entering the fortress)
+    "kill_to_home",          # the last blaze killed in the nether before the blind to the home portal
+                             # (the nether portal first come out of), nether blocks: the way back
+                             # without obsidian for a blind portal
+    "home_to_stronghold",    # the home portal to the stronghold, nether blocks (overworld / 8): the
+                             # nether travel after a blind at the home portal
     "explosives",            # beds and respawn anchors usable at End enter (held or craftable)
+    "end_pearls",            # ender pearls and eyes of ender held at End enter (for a zero cycle;
+                             # a leftover eye is a pearl a top player wouldn't have crafted)
     "iron_pick",             # 1 if an iron (or better) pickaxe was had before the nether, else 0
     "one_cycle_hit",         # 1 if the dragon died within ONE_CYCLE_MS of the first bed/anchor in the End
-    # How open the nether is along buckets 3, 5 and 7's routes: % of blocks from y 30 to 90 that
-    # are open (air or lava; for 3, a lava ocean is closed), in the chunks between the start and
-    # end (see terrain.py).
-    "terrain_3", "terrain_5", "terrain_7",
+    # How open the nether is along buckets 3 and 5's routes (see terrain_routes): % of blocks
+    # from y 30 to 90 that are open (air or lava; before the bastion, a lava ocean is closed), in
+    # the chunks between the start and end (see terrain.py).
+    "terrain_3", "terrain_5",
+    "terrain_8",             # the same between the blind portal and the stronghold portal (none
+                             # if they're the same: the way was in the overworld)
+    "terrain_home",          # the same along kill_to_home (with fire resistance: a lava ocean is open)
+    # The first bastion entered (from the saved chunks at the ghost's position; terrain.bastion_at):
+    "bastion_type",          # housing, stables, treasure or bridge
+    "bastion_layout",        # its ramparts (and for stables, the gold gaps); "" for treasure
+    "bastion_entry_y",       # the height it was entered at (housing: manhunt from below y 56)
+    "bastion_via_triple",    # bridge only: 1 if entered into its triple rampart, at rampart height
+                             # (triple-to-chalice), else 0
+    "tnt_at_nether",         # TNT held entering the nether (bridge: a quicker route with it)
     *BUCKETS,                # real time in each of the model's buckets 1-9 (see PhaseTracker._bucket)
 )
+# The columns that need the saved chunks (the nether's terrain and bastion; hermes.read_play_log)
+# as well as the ghost file, and those that need only the ghost (positions, so distances).
+CHUNK_COLUMNS = ("terrain_3", "terrain_5", "terrain_8", "terrain_home",
+                 "bastion_type", "bastion_layout", "bastion_entry_y", "bastion_via_triple")
+GHOST_COLUMNS = ("spawn_to_structures", "to_first_structure", "spawn_to_structure", "structure_to_portal",
+                 "bastion_to_fortress", "fortress_to_stronghold", "kill_to_home", "home_to_stronghold",
+                 *CHUNK_COLUMNS)
 # Not kept: fortress enter to the first rod, which is the "Into Fire" advancement's time
 # minus the fortress split.
 TIME_COLUMNS = ("bastion_time", "first_to_last_rod", *BUCKETS)
@@ -71,7 +100,7 @@ OVERWORLD, NETHER, END = "minecraft:overworld", "minecraft:the_nether", "minecra
 
 # ---- What items are made of -------------------------------------------------------------
 
-RAW = ("planks", "other_blocks", "iron", "gold", "diamonds", "cobblestone", "food")
+RAW = ("planks", "other_blocks", "iron", "gold", "diamonds", "cobblestone", "tnt", "food")
 
 WOODS = ("oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "crimson", "warped")
 _TOOL = {"pickaxe": 3, "axe": 3, "shovel": 1, "sword": 2, "hoe": 2}       # material in each
@@ -114,6 +143,7 @@ def _made_of():
         "gold_ingot": {"gold": 1}, "gold_nugget": {"gold": 1 / 9}, "gold_block": {"gold": 9}, "clock": {"gold": 4},
         "diamond": {"diamonds": 1}, "diamond_block": {"diamonds": 9},
         "cobblestone": {"cobblestone": 1}, "furnace": {"cobblestone": 8},
+        "tnt": {"tnt": 1},
     })
     return m
 
@@ -194,11 +224,12 @@ def raw_materials(slots):
 # ---- The ghost ----------------------------------------------------------------------------
 
 class Ghost:
-    """The player's position each tick: times (ms) and x, z."""
+    """The player's position each tick: times (ms) and x, y, z."""
 
     def __init__(self, records):
         self.times = [r[0] for r in records]
         self.x = [r[1] for r in records]
+        self.y = [r[2] for r in records]
         self.z = [r[3] for r in records]
 
     @classmethod
@@ -225,7 +256,7 @@ class Ghost:
         k = bisect.bisect_right(self.times, time) - 1
         if k < 0 or time - self.times[k] > GHOST_GAP_MS:
             return None
-        return {"x": self.x[k], "z": self.z[k]}
+        return {"x": self.x[k], "y": self.y[k], "z": self.z[k]}
 
 
 # ---- The play log -------------------------------------------------------------------------
@@ -237,6 +268,10 @@ def _xz(position):
 def straight(a, b):
     """Blocks between two {x, z} points in a straight line, or None if either is unknown."""
     return round(math.hypot(a["x"] - b["x"], a["z"] - b["z"])) if a and b else None
+
+
+# The blind: the first moment in the overworld, after entering the nether, holding one of these.
+BLIND_ITEMS = {"minecraft:blaze_rod", "minecraft:blaze_powder", "minecraft:ender_eye"}
 
 
 class PhaseTracker:
@@ -274,8 +309,13 @@ class PhaseTracker:
         self.first_rod_igt = None
         self.last_rod_igt = None
         self.bastion = []                # [[enter igt, leave igt or None]]
+        self.bastion_entered_at = None   # time entering the first bastion
         self.bastion_exit_inventory = None  # leaving the bastion the last time, before leaving the nether
-        self.exits = []                  # nether -> overworld: (time, nether position, overworld position)
+        # The blind (the first) and every way out of the nether after it: (time, nether position,
+        # overworld position). A way out holding none of BLIND_ITEMS isn't the blind; getting one
+        # later in the overworld is, at that moment (pending_exit: that way out's positions).
+        self.exits = []
+        self.pending_exit = None
         # Stronghold and the End.
         self.stronghold_enter = None     # time
         self.end_enter = None            # time
@@ -289,6 +329,12 @@ class PhaseTracker:
         self.respawned_at = None
         self.bastion_left = None         # (time, rta, bucket) leaving the bastion
         self.bastion_exit_before_fortress = None  # time
+        self.fortress_left = None        # (time, rta) leaving the fortress the last time
+        # Fortress first (rods, then the bastion): (leaving the fortress, entering the bastion) times,
+        # the way between them, which is bucket 5 (bastion to fortress) the other way round.
+        self.fortress_to_bastion = None
+        self.bastion_exit_after_fortress = None  # fortress first: leaving the bastion (time)
+        self.last_kill = None            # time: the last blaze killed in the nether before the blind
         self.end_slots = None
         self.iron_pick = False
         # The End: when each bed and anchor was placed (a bed blows up as it's placed; one broken
@@ -351,6 +397,11 @@ class PhaseTracker:
                         self.iron_pick = True
                 else:
                     self.slots.pop(slot, None)
+            if not self.exits and self.pending_exit and self.dimension == OVERWORLD and self._holds_blind_item():
+                self.exits.append((now, *self.pending_exit))
+
+    def _holds_blind_item(self):
+        return any(item in BLIND_ITEMS for item, _ in self.slots.values())
 
     def _bucket(self):
         """The model's bucket the run is in right now (see model.py). Every moment goes to one."""
@@ -385,13 +436,17 @@ class PhaseTracker:
                 continue
             if not is_treasure(chest["open"]):
                 continue
-            last = self.visits[-1] if self.visits else None
-            if last and last["structure"] == "buried_treasure" and chest["open"] - last["leave"] <= SAME_VISIT_MS:
-                visit = last
-            else:
-                visit = {"structure": "buried_treasure", "enter": chest["open"], "looted": True}
+            # The same visit as a treasure visit close by: an earlier chest, or one Hermes reported
+            # (only when standing in the chest's block, which can be a few seconds after opening it).
+            visit = next((v for v in reversed(self.visits) if v["structure"] == "buried_treasure"
+                          and v["enter"] - chest["close"] <= SAME_VISIT_MS
+                          and (v["leave"] is None or chest["open"] - v["leave"] <= SAME_VISIT_MS)), None)
+            if visit is None:
+                visit = {"structure": "buried_treasure", "enter": chest["open"], "leave": None, "looted": True}
                 self.visits.append(visit)
-            visit.update(leave=chest["close"], leave_rta=chest["close_rta"])
+            visit.update(looted=True, enter=min(visit["enter"], chest["open"]))
+            if visit["leave"] is None or visit["leave"] < chest["close"]:  # else left its block later
+                visit.update(leave=chest["close"], leave_rta=chest["close_rta"])
             if self.last_exit is None or chest["close"] >= self.last_exit[0]:
                 self.last_exit = (chest["close"], chest["close_igt"], "buried_treasure")
                 self.last_exit_rta = chest["close_rta"]
@@ -423,7 +478,13 @@ class PhaseTracker:
         if old == END and new == OVERWORLD and not respawn and self.end_exit_rta is None:
             self.end_exit_rta = self.rta
         if old == NETHER and new == OVERWORLD and not respawn:
-            self.exits.append((now, _xz(data.get("old_position")), _xz(data.get("position"))))
+            positions = (_xz(data.get("old_position")), _xz(data.get("position")))
+            if self.exits or self._holds_blind_item():
+                self.exits.append((now, *positions))
+            else:
+                self.pending_exit = positions
+        if new == NETHER:
+            self.pending_exit = None
         if new == END and self.end_enter is None:
             self.end_enter = now
             self.end_slots = dict(self.slots)
@@ -456,6 +517,25 @@ class PhaseTracker:
                     elif looted and self.last_chest_close and self.last_chest_close[0] >= self.last_chest_at:
                         visit["looted_at"], visit["looted_rta"] = self.last_chest_close
         if self.dimension == NETHER and self.nether_enter is not None:
+            if ("bastion_remnant" in entered and not self.bastion and self.fortress_enter is not None
+                    and self.first_rod_igt is None and not self.exits):
+                # Through a fortress (or into the nether in one) to the bastion before any rods: the
+                # model's route is still portal, bastion, fortress. The time so far was getting to the
+                # bastion (bucket 3), and the fortress counts from going back to it after the bastion.
+                self.time_in[3] += self.time_in[5] + self.time_in[6]
+                self.time_in[5] = self.time_in[6] = 0
+                self.first_structure = self.fortress_enter = self.fortress_inventory = None
+            elif ("bastion_remnant" in entered and not self.bastion and self.first_rod_igt is not None
+                    and self.fortress_left and "fortress" not in self.structures and not self.exits):
+                # Fortress first: from leaving the fortress to the bastion is the way between the two
+                # structures, bucket 5 (it was counted in bucket 7, after the first rod). After the
+                # bastion, the way to the blind is bucket 7 again.
+                out, out_rta = self.fortress_left
+                self.time_in[7] -= self.rta - out_rta
+                self.time_in[5] += self.rta - out_rta
+                self.fortress_to_bastion = (out, now)
+            if "fortress" in left:
+                self.fortress_left = (now, self.rta)
             if "bastion_remnant" in entered:
                 last = self.bastion[-1] if self.bastion else None
                 if last and last[1] is not None and self.igt - last[1] <= BASTION_GAP_MS:
@@ -465,12 +545,16 @@ class PhaseTracker:
                         self.time_in[bucket] -= self.rta - left_rta
                         self.time_in[4] += self.rta - left_rta
                 else:
+                    if not self.bastion:
+                        self.bastion_entered_at = now
                     self.bastion.append([self.igt, None])
             if "bastion_remnant" in left and self.bastion and self.bastion[-1][1] is None:
                 self.bastion[-1][1] = self.igt
                 self.bastion_left = (now, self.rta, self._bucket())
                 if not self.exits:  # still on the way to the stronghold portal
                     self.bastion_exit_inventory = dict(self.slots)
+                    if self.fortress_to_bastion:
+                        self.bastion_exit_after_fortress = now
             if self.first_structure is None and entered & NETHER_STRUCTURES:
                 self.first_structure = (now, self.igt, sorted(entered & NETHER_STRUCTURES)[0])
             if self.fortress_enter is None and "fortress" in entered:
@@ -486,6 +570,9 @@ class PhaseTracker:
             self.death_at = now
         if diff <= 0:
             return
+        if (stat == "minecraft.killed:minecraft.blaze" and self.dimension == NETHER
+                and self.nether_enter is not None and not self.exits):
+            self.last_kill = now
         action, _, item = stat.partition(":")
         item = item.replace("minecraft.", "minecraft:", 1)
         if action == "minecraft.crafted" and item in PICKAXES and self.nether_enter is None:
@@ -528,6 +615,7 @@ class PhaseTracker:
         if self.nether_enter:
             enter_time, enter_igt = self.nether_enter
             overworld["materials"], overworld["materials_from"] = raw_materials(self.nether_inventory)
+            columns["tnt_at_nether"] = round(overworld["materials"]["tnt"])
             if self.last_exit:
                 time, igt, name = self.last_exit
                 overworld["to_nether"] = {"structure": name, "ms": max(0, enter_igt - igt),
@@ -578,17 +666,37 @@ class PhaseTracker:
 
     def terrain_routes(self, at):
         """{bucket: (start, end, a lava ocean counts as closed)} in nether coordinates, for the
-        buckets the run got through: 3 portal to bastion (bastion first, usually before fire
-        resistance, so a lava ocean has to be bridged), 5 bastion to fortress, 7 fortress to the
-        blind portal."""
+        buckets the run got through, structure 1 and 2 being the bastion and the fortress in the
+        order they were done:
+        - 3: the portal to entering structure 1;
+        - 5: leaving structure 1 to entering structure 2;
+        - 8: the blind portal to the stronghold portal (the nether travel after measuring; none if
+          they're the same portal);
+        - "home": the last blaze kill to the home portal (the way back without obsidian).
+        Before the bastion (3, and 5 fortress first) there's usually no fire resistance yet, so a
+        lava ocean has to be bridged: it counts as closed."""
         routes = {}
-        if self.first_structure and self.first_structure[2] == "bastion_remnant":
+        if self.first_structure:
             routes[3] = (self.portal_out, at(self.first_structure[0]), True)
         if self.bastion_exit_before_fortress and self.fortress_enter:
             routes[5] = (at(self.bastion_exit_before_fortress), at(self.fortress_enter[0]), False)
-        if self.fortress_enter and self.exits:
-            routes[7] = (at(self.fortress_enter[0]), self.exits[0][1], False)
+        elif self.fortress_to_bastion:
+            routes[5] = (*(at(time) for time in self.fortress_to_bastion), True)
+        until = self.stronghold_enter or self.end_enter
+        exits = [e for e in self.exits if until is not None and e[0] <= until]
+        if exits and exits[0][1] and exits[-1][1] and exits[0][1] != exits[-1][1]:
+            routes[8] = (exits[0][1], exits[-1][1], False)
+        if self.last_kill and self.portal_out:
+            routes["home"] = (at(self.last_kill), self.portal_out, False)
         return routes
+
+    def _structure_2_start(self):
+        """Where the way to the stronghold is measured from (time): structure 2, entering the
+        fortress, or leaving the bastion when the fortress came first. None if the run didn't get
+        there."""
+        if self.fortress_to_bastion:
+            return self.bastion_exit_after_fortress
+        return self.fortress_enter[0] if self.fortress_enter else None
 
     def _seed_structure(self):
         """The visit that sets the seed type: the last looted of the five MCSR Ranked seed types,
@@ -621,13 +729,24 @@ class PhaseTracker:
         if self.bastion_exit_before_fortress and self.fortress_enter:
             columns["bastion_to_fortress"] = straight(at(self.bastion_exit_before_fortress),
                                                       at(self.fortress_enter[0]))
-        if self.fortress_enter and self.stronghold_enter is not None:
-            fortress, stronghold = at(self.fortress_enter[0]), at(self.stronghold_enter)
+        elif self.fortress_to_bastion:
+            columns["bastion_to_fortress"] = straight(*(at(time) for time in self.fortress_to_bastion))
+        shown = self.bastion_exit_inventory or (self.fortress_enter and self.fortress_inventory)
+        if shown:
+            columns["obsidian_at_bastion_exit"] = sum(n for item, n in shown.values() if item == "minecraft:obsidian")
+        if self.last_kill:
+            columns["kill_to_home"] = straight(at(self.last_kill), self.portal_out)
+        if self.stronghold_enter is not None and (stronghold := at(self.stronghold_enter)):
+            columns["home_to_stronghold"] = straight(self.portal_out, {"x": stronghold["x"] / 8, "z": stronghold["z"] / 8})
+        if (start := self._structure_2_start()) and self.stronghold_enter is not None:
+            fortress, stronghold = at(start), at(self.stronghold_enter)
             if fortress and stronghold:
                 columns["fortress_to_stronghold"] = straight(
                     fortress, {"x": stronghold["x"] / 8, "z": stronghold["z"] / 8})
         if self.end_slots is not None:
             columns["explosives"] = usable_explosives(self.end_slots)
+            columns["end_pearls"] = sum(n for item, n in self.end_slots.values()
+                                        if item in ("minecraft:ender_pearl", "minecraft:ender_eye"))
         columns["iron_pick"] = int(self.iron_pick)
         # One cycle: the dragon died within ONE_CYCLE_MS of the first blast. Blasts are the beds
         # (anchors only when no bed was used: their placement can come long before they blow up).

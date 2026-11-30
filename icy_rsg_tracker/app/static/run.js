@@ -157,9 +157,9 @@ function rankTile() {
     : tile("Rank", "–", "not scored");
 }
 
-/** The run's score against a top player (finished Hermes runs only), linking to how it's worked out. */
+/** The run's score against a top player (finished Hermes runs only), linking to its breakdown. */
 function scoreTile() {
-  const link = h("a", { href: `#score/${encodeURIComponent(detail.run.run_id)}` }, "How it's worked out →");
+  const link = h("a", { href: `#score/${encodeURIComponent(detail.run.run_id)}` }, "Score breakdown →");
   return detail.score
     ? tile("Score", signedSeconds(detail.score.score), h("span", {}, "vs a top player · ", link))
     : tile("Score", "–", h("span", { title: detail.unscored_reason ?? "" }, "not scored · ", link));
@@ -251,7 +251,7 @@ const structureName = (s) => STRUCTURE_NAMES[s] ?? itemName(s);
 const RAW = [
   ["planks", "Planks", "oak_planks"], ["other_blocks", "Other blocks", "dirt"], ["iron", "Iron", "iron_ingot"],
   ["gold", "Gold", "gold_ingot"], ["diamonds", "Diamonds", "diamond"], ["cobblestone", "Cobblestone", "cobblestone"],
-  ["food", "Food", "bread"],
+  ["tnt", "TNT", "tnt"], ["food", "Food", "bread"],
 ];
 const RAW_HELP = {
   planks: "Planks (logs count as 4, sticks as half; tools, boats and crafting tables as the planks in them)",
@@ -260,11 +260,12 @@ const RAW_HELP = {
   gold: "Gold (ingots, plus the gold in tools and armor: a nugget is a ninth)",
   diamonds: "Diamonds (plus the diamonds in tools and armor)",
   cobblestone: "Cobblestone (plus the cobblestone in stone tools and furnaces)",
+  tnt: "TNT (a quicker bridge bastion route with any)",
   food: "Food items",
 };
 
 const blocks = (n) => (n == null ? "–" : `${fmt.int(n)} ${n === 1 ? "block" : "blocks"}`);
-const amount = (n) => (Number.isInteger(n) ? fmt.int(n) : fmt.num(n));
+const amount = (n) => (n == null ? "–" : Number.isInteger(n) ? fmt.int(n) : fmt.num(n));  // – : read before it was counted
 
 /** Show a tooltip while hovering or focusing an element. */
 function withTip(el, title, rows) {
@@ -305,6 +306,7 @@ function drawPhases() {
   const phases = detail.phases;
   const cards = ["overworld", "nether", "stronghold", "end"];
   for (const k of cards) $(`run-${k}-note`).textContent = "";
+  $("run-end-caption").textContent = "";
   if (!phases) {
     const why = detail.items
       ? "Not filled in yet for this run: use Settings → Rebuild from records."
@@ -354,6 +356,26 @@ function drawOverworld(ow) {
   $("run-overworld").replaceChildren(...body);
 }
 
+// The first bastion entered (Hermes, from the saved chunks): its type, and its layout in words.
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+/** A bridge's "triple / single" (left / right, from the bridge) as "Left Triple, Right Single". */
+const bridgeLayout = (layout) => {
+  const [left, right] = layout.split(" / ");
+  return right ? `Left ${cap(left)}, Right ${cap(right)}` : `Ramparts: ${layout}`;  // read before left and right were known
+};
+const BASTION_NAMES = { housing: "Housing", stables: "Stables", treasure: "Treasure", bridge: "Bridge" };
+const GAPS = { left: "Left good gap", right: "Right good gap", both: "Left & Right good gaps", neither: "No good gaps" };
+function bastionLayout(type, layout) {
+  if (!layout) return null;
+  if (type === "housing") return `Left rampart: ${layout}`;
+  if (type === "bridge") return bridgeLayout(layout);
+  if (type === "stables") {
+    const [ramparts, gold] = layout.split(", gold ");
+    return `${ramparts}; ${GAPS[gold] ?? gold}`;
+  }
+  return null;  // treasure: always the same
+}
+
 function drawNether(ne) {
   if (detail.times.nether == null) {
     $("run-nether").replaceChildren(nothing("Didn't enter the nether."));
@@ -367,6 +389,8 @@ function drawNether(ne) {
     art(to ? tipTile("Blocks used on the way", fmt.int(to.blocks), null,
       "Blocks placed on the way to the first structure", partRows(to.blocks_from))
       : tile("Blocks used on the way", "–"), "dirt"),
+    art(tile("Bastion", detail.run.bastion_type ? BASTION_NAMES[detail.run.bastion_type] ?? detail.run.bastion_type : "–",
+      bastionLayout(detail.run.bastion_type, detail.run.bastion_layout)), "blackstone"),
     art(tile("Fortress to first rod", ne.first_rod_ms == null ? "–" : fmt.timeTenths(ne.first_rod_ms)), "nether_brick_fence"),
     art(tile("Blaze rate", details.blazes_killed ? `${fmt.int(items.blaze_rods)} / ${fmt.int(details.blazes_killed)}` : "–"),
       "blaze_rod"),
@@ -422,6 +446,11 @@ function drawEnd() {
     ? nothing("Didn't enter the End.")
     : tiles(art(tile("Beds used", fmt.int(d.beds_end)), "white_bed"),
       art(tile("Respawn anchors used", fmt.int(d.anchors_end)), "respawn_anchor")));
+  // An easter egg: 7+ beds and anchors and an End under 75 s.
+  const { end, finish } = detail.times;
+  $("run-end-caption").textContent =
+    end != null && finish != null && finish - end < 75_000 && (d.beds_end ?? 0) + (d.anchors_end ?? 0) >= 7
+      ? "nice feinberg zero, chud" : "";
 }
 
 function drawDeaths(run) {

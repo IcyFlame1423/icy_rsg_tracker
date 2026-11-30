@@ -67,6 +67,7 @@ class App:
         self.auto_stop = False  # stop when the last dashboard tab closes
         self.pages = {}         # open dashboard tabs: id -> when last seen (monotonic)
         self.last_close = None  # when a tab last closed (monotonic)
+        self.rebuilding = None  # {"done", "total"} records while a rebuild runs
 
     def say(self, line):
         self.log.append(f"{datetime.now():%H:%M:%S} {line}" if not line[:2].isdigit() else line)
@@ -94,16 +95,25 @@ class App:
         return settings.to_json(self.cfg)
 
     def rebuild(self):
-        if self.tracker:
-            result = self.tracker.rebuild()
-        else:
-            with self._lock:
-                if not self.cfg.records_dir.is_dir():
-                    raise FileNotFoundError(f"Records folder not found: {self.cfg.records_dir}")
-                result = import_records(self.cfg, rebuild=True)
+        self.rebuilding = {"done": 0, "total": 0}
+
+        def progress(done, total):
+            self.rebuilding = {"done": done, "total": total}
+        try:
+            if self.tracker:
+                result = self.tracker.rebuild(progress=progress)
+            else:
+                with self._lock:
+                    if not self.cfg.records_dir.is_dir():
+                        raise FileNotFoundError(f"Records folder not found: {self.cfg.records_dir}")
+                    result = import_records(self.cfg, rebuild=True, progress=progress)
+        finally:
+            self.rebuilding = None
         totals = {name: r.total for name, r in result.instances.items()}
-        self.say("Rebuilt from the records folder: " + ", ".join(f"{n} {t} runs" for n, t in totals.items()))
-        return {"runs": totals, "ignored": result.ignored}
+        kept = {name: r.kept_without_record for name, r in result.instances.items() if r.kept_without_record}
+        self.say("Rebuilt from the records folder: " + ", ".join(f"{n} {t} runs" for n, t in totals.items())
+                 + "".join(f" ({n}: {k} kept whose record is gone)" for n, k in kept.items()))
+        return {"runs": totals, "ignored": result.ignored, "kept_without_record": kept}
 
     def session_ongoing(self, instance_name, now=None):
         """Whether the latest session is still going: its last run ended less than a session gap ago."""
@@ -252,6 +262,8 @@ def make_handler(app):
                     return self._json(app.status(q.get("page")))
                 if url.path == "/api/settings":
                     return self._json(settings.to_json(app.cfg))
+                if url.path == "/api/rebuild":  # a rebuild's progress, or null when none is running
+                    return self._json(app.rebuilding)
                 if url.path == "/api/detect":
                     return self._json({"instances": settings.detect_instances()})
                 if url.path == "/api/texture":

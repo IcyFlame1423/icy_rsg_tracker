@@ -176,6 +176,10 @@ def run_json(row):
         # run that reached the nether; None without Hermes data or before anything was looted.
         "seed_type": row.get("last_structure") or ("none" if row.get("bucket_1") else None),
         "score": float(row["score"]) if row.get("score") else None,  # seconds lost (model.py)
+        # The first bastion entered (terrain.bastion_at): housing, stables, treasure or bridge, and
+        # its ramparts; None without Hermes, a ghost file or the saved chunks.
+        "bastion_type": row.get("bastion_type") or None,
+        "bastion_layout": row.get("bastion_layout") or None,
         "worlds_generated": _int(row["worlds_generated"]),
         "result": row["result"],
         "splits": {name: parse_time(row[name]) for name in SPLIT_NAMES},

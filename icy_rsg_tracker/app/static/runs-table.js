@@ -6,6 +6,7 @@ import { createTable } from "./table.js";
 import { SEED_TYPE_NAMES, seedTypeLabel } from "./seedtypes.js";
 
 const TIME_SPLITS = SPLITS.filter(([key]) => key !== "finish");
+const BASTION_NAMES = { housing: "Housing", stables: "Stables", treasure: "Treasure", bridge: "Bridge" };
 const TABS = [["story", "Minecraft"], ["nether", "Nether"], ["end", "The End"],
               ["adventure", "Adventure"], ["husbandry", "Husbandry"]];
 
@@ -27,6 +28,11 @@ function allColumns(pbs, advancements) {
     { id: "seed_type", group: "Run", label: "Seed type", title: "The overworld structure looted (needs Hermes)",
       value: (r) => (r.seed_type ? SEED_TYPE_NAMES[r.seed_type] ?? r.seed_type : null),
       cell: (r) => seedTypeLabel(r.seed_type) ?? h("span", { class: "muted" }, "–") },
+    { id: "bastion_type", group: "Run", label: "Bastion", title: "The first bastion entered (needs Hermes)",
+      value: (r) => r.bastion_type, cell: (r) => (r.bastion_type ? BASTION_NAMES[r.bastion_type] ?? r.bastion_type : h("span", { class: "muted" }, "–")) },
+    { id: "bastion_layout", group: "Run", label: "Bastion layout",
+      title: "Housing: the left rampart. Bridge: the left and right ramparts, seen from the bridge. Stables: the ramparts left to right from the front, and which gaps have gold. Single: 1 chest, double: 2, triple: a double and a single",
+      value: (r) => r.bastion_layout, cell: (r) => r.bastion_layout || h("span", { class: "muted" }, "–") },
     ...TIME_SPLITS.map(([key, name]) => ({
       id: key, group: "Splits", label: name, icon: key, num: true, value: (r) => r.splits[key],
       cell: (r) => timeCell(r.splits[key], isPb(key, r)),

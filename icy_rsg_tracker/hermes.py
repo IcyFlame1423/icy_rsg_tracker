@@ -11,6 +11,7 @@ What the tracker takes from it:
 """
 
 import json
+import os
 from collections import defaultdict
 
 from . import phases, terrain
@@ -19,7 +20,7 @@ from . import phases, terrain
 # These count as the most held at once rather than every one obtained.
 # Bump whenever what's worked out from a play log changes (this file, phases.py, terrain.py), so
 # runs already in runs.csv are read again instead of keeping their stored results (see play_log_key).
-PLAY_LOG_VERSION = 7
+PLAY_LOG_VERSION = 21
 
 MOST_HELD = ("ender_pearls", "obsidian")
 ITEMS = ("ender_pearls", "blaze_rods", "beds", "respawn_anchors", "fire_resistance", "obsidian")
@@ -299,10 +300,22 @@ def play_log_path(minecraft_dir, world_name):
     return minecraft_dir / "saves" / world_name / "hermes" / "play.log"
 
 
-def play_log_key(minecraft_dir, world_name):
+def saved_worlds(minecraft_dir):
+    """The names of the worlds in the saves folder (one listing, instead of a lookup per run),
+    or None if it can't be listed."""
+    try:
+        return set(os.listdir(minecraft_dir / "saves")) if minecraft_dir else None
+    except OSError:
+        return None
+
+
+def play_log_key(minecraft_dir, world_name, worlds=None):
     """A fingerprint of the world's play log: PLAY_LOG_VERSION, its size and when it changed, or
     None without one. Only the folder entry is read, not the file (opening thousands of play
-    logs is what makes a rebuild slow), so unchanged runs can keep what was worked out before."""
+    logs is what makes a rebuild slow), so unchanged runs can keep what was worked out before.
+    worlds: saved_worlds(), so a deleted world isn't looked up at all."""
+    if worlds is not None and world_name not in worlds:
+        return None
     path = play_log_path(minecraft_dir, world_name)
     try:
         st = path.stat() if path else None
@@ -311,11 +324,13 @@ def play_log_key(minecraft_dir, world_name):
     return f"{PLAY_LOG_VERSION}:{st.st_size}:{st.st_mtime_ns}" if st else None
 
 
-def read_play_log(minecraft_dir, world_name):
+def read_play_log(minecraft_dir, world_name, completed=True):
     """What the tracker uses from a world's play log, or None if there isn't one (Hermes isn't
     installed, the world is still open, or it was deleted):
     {"seed": text or None (only if /seed was typed), "items": {item: count obtained},
-     "details": ItemCounter.details(), "phases": phases.PhaseTracker.summary()}."""
+     "details": ItemCounter.details(), "phases": phases.PhaseTracker.summary()}.
+    completed: False leaves out what's read from the saved chunks (terrain_*, bastion_*): only a
+    completed run is scored."""
     path = play_log_path(minecraft_dir, world_name)
     if path is None:
         return None
@@ -347,14 +362,26 @@ def read_play_log(minecraft_dir, world_name):
             return bool(at) and terrain.has_structure(overworld, at["x"], at["z"], "buried_treasure")
         tracker.add_buried_treasures(is_treasure)
     summary = tracker.summary(ghost)
-    if ghost:  # the terrain along each nether route, from the world's saved chunks
-        region = path.parent.parent / "DIM-1" / "region"
+    # The saved chunks (the terrain along each nether route, the bastion's type and layout) are
+    # only read for a completed run: they're only for its score, and reading them is slow.
+    region = path.parent.parent / "DIM-1" / "region"
+    summary["chunks"] = bool(ghost and completed and region.is_dir())  # phases.CHUNK_COLUMNS were read
+    if summary["chunks"]:  # the terrain along each nether route, from the world's saved chunks
         for bucket, (start, end, ocean_closed) in tracker.terrain_routes(ghost.position).items():
             summary["columns"][f"terrain_{bucket}"] = terrain.openness(region, start, end, ocean_closed)
+        # The first bastion entered: its type and layout, from its pieces in the saved chunks.
+        at = tracker.bastion_entered_at and ghost.position(tracker.bastion_entered_at)
+        found = terrain.bastion_at(region, at["x"], at["z"], at["y"]) if at else None
+        if found:
+            kind, layout, via_triple = found
+            summary["columns"]["bastion_type"], summary["columns"]["bastion_layout"] = kind, layout
+            if via_triple is not None:
+                summary["columns"]["bastion_via_triple"] = int(via_triple)
+            summary["columns"]["bastion_entry_y"] = round(at["y"])
     return {"seed": seed, "items": counter.obtained, "details": counter.details(), "phases": summary}
 
 
 def read_seed(minecraft_dir, world_name):
     """The world's seed as text if /seed was typed in it, else None."""
-    log = read_play_log(minecraft_dir, world_name)
+    log = read_play_log(minecraft_dir, world_name, completed=False)
     return log["seed"] if log else None

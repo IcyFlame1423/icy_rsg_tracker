@@ -56,26 +56,31 @@ OVERWORLD = {
 STRUCTURE_NAMES = {"village": "village", "shipwreck": "shipwreck", "desert_pyramid": "desert temple",
                    "ruined_portal": "ruined portal", "buried_treasure": "buried treasure",
                    "": "no structure (structureless)"}
-W = {3: 31.6, 4: 120.0, 5: 26.0, 6: 17.1, 7: 55.0, 8: 92.7, 9: 26.5, 10: 51.7}
+# W_4 (the bastion) is by route (BASTION_TIMES, below); this one, the mean of the four types', is
+# for a run whose bastion isn't known.
+W = {3: 31.6, 4: 113.31, 5: 26.0, 6: 17.1, 7: 55.0, 8: 92.7, 9: 26.5, 10: 51.7}
 
 # Seed difficulty f = (alpha + beta d) / (alpha + beta d_bar), from quantile fits on Ranked.
 FITS = {  # bucket: (alpha, beta per block, average distance d_bar)
-    3: (3.85, 0.2564, 112.0),     # nether enter to bastion; d = portal to bastion, 0-224 blocks
-    5: (0.0, 0.2031, 128.0),      # bastion to fortress; d = bastion to fortress, 0-256 blocks
-    # First rod to blind; n = fortress to stronghold in nether blocks, distributed as simulated for
-    # bucket 8 (median 168). Fitted on its own the fixed time comes out below zero (-6 s), so it's
-    # 0 and the time per block makes a median seed take the Ranked median (55.0 s / 168.1).
-    7: (0.0, 0.3271, 168.125),
-    # Blind to stronghold; d = fortress to stronghold in overworld blocks (8 n). The distances
-    # on Ranked seeds were simulated: bastion within 10 chunks of 0,0 in the nether, fortress
-    # within 16 chunks of the bastion, and the nearest of the first ring's 3 strongholds
-    # (1280-2816 blocks from 0,0, 120 degrees apart): median 1345 blocks, 5-95% 445-2059.
-    8: (6.34, 0.06953, 1345.0),
+    # Structure 1 and 2 are the bastion and the fortress in the order they were done (the bastion
+    # first on Ranked, where these were fitted).
+    3: (3.85, 0.2564, 112.0),     # nether enter to structure 1; d = portal to it, 0-224 blocks
+    5: (0.0, 0.2031, 128.0),      # structure 1 to structure 2; d = between them, 0-256 blocks
+    # Bucket 7 (first rod to blind) has no distance: it's getting the rods and building the blind
+    # portal by the fortress; the travel to the stronghold is bucket 8. Only the drop luck L
+    # changes it: f_7 = (W_7 + L) / W_7.
+    # Blind to stronghold; d = n, structure 2 to the stronghold in nether blocks (from the home
+    # portal without a blind portal), times the terrain between the blind and stronghold portals.
+    # Fitted per overworld block (0.06953 s; median 1345 blocks) on distances simulated for Ranked
+    # seeds: bastion within 10 chunks of 0,0 in the nether, fortress within 16 chunks of the
+    # bastion, and the nearest of the first ring's 3 strongholds (1280-2816 blocks from 0,0, 120
+    # degrees apart): 5-95% 445-2059 overworld blocks. Here in nether blocks (x 8 and / 8).
+    8: (6.34, 0.55624, 168.125),
 }
-# Terrain along buckets 3, 5 and 7's routes (terrain.py: % of the chunks' blocks from y 30 to 90
+# Terrain along buckets 3, 5 and 8's routes and the way home (terrain.py: % of the chunks' blocks from y 30 to 90
 # that are open). Levels set from 20 blind travels rated by hand, which the cutoffs match 17/20;
 # the multipliers on the time per block from fitting those runs' travel times (each 10 points
-# more open: about 8% faster per block; uncertain, so rounded), the same for all three buckets.
+# more open: about 8% faster per block; uncertain, so rounded), the same for every route.
 TERRAIN_CUTOFFS = (30.0, 50.0)       # below 30% open: poor; below 50%: average; else good
 TERRAIN = {"good": 0.9, "average": 1.1, "poor": 1.25}
 
@@ -87,30 +92,57 @@ def terrain_level(open_percent):
 
 
 # The overworld: distance doesn't come out of a fit (looting and finding lava swamp it), so the
-# time per block is a travel speed: (beta, spawn -> structure range, structure -> portal range),
-# the ranges from MCSR Ranked's seed filter (distances assumed evenly spread over them).
+# time per block is a travel speed, and W_1 and W_2 the intercepts: f_i = (W_i + beta_i (d_i -
+# d_bar_i)) / W_i. Speeds in blocks per second:
+SPRINT_JUMP = 7.127
+SWIM = 2.2
+BOAT = 8.0
+# (beta_1, beta_2 in s per block; spawn -> structure range, structure -> portal range), the ranges
+# from MCSR Ranked's seed filter (distances assumed evenly spread over them). On land, sprint
+# jumping both ways; on ocean seeds, to the structure half swimming, half sprint jumping (the mean
+# of the two speeds), and to the lava by boat.
+LAND = (1 / SPRINT_JUMP, 1 / SPRINT_JUMP)
+OCEAN = (1 / ((SWIM + SPRINT_JUMP) / 2), 1 / BOAT)
 OVERWORLD_TRAVEL = {
-    "village": (0.20, 112.0, 96.0),          # within 7 chunks; lava pools near (taken as 96 blocks)
-    "desert_pyramid": (0.20, 80.0, 96.0),    # within 5 chunks; lava pools near
-    "ruined_portal": (0.20, 48.0, None),     # within 3 chunks; the portal is the structure
-    "shipwreck": (0.15, 64.0, 160.0),        # within 4 chunks; magma ravines within 10 chunks
-    "buried_treasure": (0.15, 80.0, 160.0),  # within 5 chunks; magma ravines within 10 chunks
+    "village": (*LAND, 112.0, 96.0),          # within 7 chunks; lava pools near (taken as 96 blocks)
+    "desert_pyramid": (*LAND, 80.0, 96.0),    # within 5 chunks; lava pools near
+    "ruined_portal": (*LAND, 48.0, None),     # within 3 chunks; the portal is the structure
+    "shipwreck": (*OCEAN, 64.0, 160.0),       # within 4 chunks; magma ravines within 10 chunks
+    "buried_treasure": (*OCEAN, 80.0, 160.0),  # within 5 chunks; magma ravines within 10 chunks
 }
 BLAZE_S = 6.25   # per blaze killed at a spawner (4 blazes per 25 s cycle)
 STRAYS = 3       # the first blazes are strays around the fortress, at no extra time
 
 # Resource allowances gamma (seconds) by bucket.
-ONE_FIRE_RES = {7: 10.0}
-NO_FIRE_RES = {5: 20.0, 7: 10.0}
+# Fire resistance: the nether travel without it (structure 1 to 2, and to the stronghold).
+ONE_FIRE_RES = {8: 10.0}
+NO_FIRE_RES = {5: 20.0, 8: 10.0}
 FEW_EXPLOSIVES = {10: 50.0}          # fewer than 5 usable at End enter
 EXPLOSIVES_NEEDED = 5
-PER_TRAVEL_PEARL = {5: 4.0, 6: 1.0, 8: 4.0, 9: 1.0}
-COMFORTABLE_PEARLS = 21
+# Ender pearls a top player needs: 12 for the eyes that fill the portal, 3 for a zero cycle, and
+# one per TRAVEL_BLOCKS_PER_PEARL nether blocks of travel: structure 1 to 2 (d_5), the way home
+# without a blind portal, and to the stronghold (d_8). The rate is set so an average seed (d_5 128,
+# d_8 168) needs 6, as assumed before (21 in all). Each travel pearl short costs TRAVEL_PEARL_S,
+# split between those buckets by how far each one travels.
+EYE_PEARLS = 12
+ZERO_CYCLE_PEARLS = 3
+TRAVEL_PEARL_S = 10.0
+TRAVEL_BLOCKS_PER_PEARL = (FITS[5][2] + FITS[8][2]) / 6
 NO_IRON_PICK = {4: 19.8}             # fitted: ruined portal bastions, which give no iron pick
+# The blind takes two portals (20 obsidian): one by the fortress to measure the stronghold in the
+# overworld, and a second at its nether coordinates, after travelling there through the nether.
+# Under 20 obsidian leaving the bastion and no diamond pickaxe, a top player instead goes back to
+# the home portal to measure, so that only the second portal has to be built:
+# - bucket 7 (to the blind) gets the way from the last blaze kill to the home portal, per nether
+#   block (times the route's terrain factor), at bucket 5's nether travel speed (fire resistance);
+# - bucket 8's nether travel is from the home portal to the stronghold, not from structure 2.
+# Counted even if the runner built a blind portal anyway: a top player is assumed to go home.
+BLIND_PORTAL_OBSIDIAN = 20
+HOME_TRAVEL = {7: FITS[5][1]}
 
 BUCKET_NAMES = {
     1: "Spawn to last overworld structure", 2: "Last structure to nether enter",
-    3: "Nether enter to bastion", 4: "Bastion", 5: "Bastion to fortress", 6: "Fortress to first rod",
+    3: "Nether enter to Structure 1", 4: "Bastion", 5: "Structure 1 to Structure 2", 6: "Fortress to first rod",
     7: "First rod to blind", 8: "Blind to stronghold", 9: "Stronghold to End", 10: "End",
 }
 
@@ -122,40 +154,47 @@ BUCKET_NAMES = {
 # treasure / shipwreck on Emerald and up). Each run scored like the top players (an average seed).
 # Every level is a ratio, time / a top player's time, so a tier's time scales with the seed: a
 # longer distance costs a slower player more. Each tier's median ratio is fitted with a logistic
-# curve in Elo (R2 0.88-0.99) and read at the middle of the tier:
+# curve in Elo (R2 0.93-0.99) and read at the tier's lower Elo edge (Iron I 600, Gold I 900, Emerald I
+# 1200, Diamond I 1500, Diamond II 1650, Diamond III 1800, Netherite 2000), so a run ranks as a tier
+# anywhere from its lower edge up: the whole tier, its middle +- half its width. (Read at the middle,
+# a tier was its upper half and the lower half of the tier above.)
 # - total: the finish (the End capped, as in the score) / the top players' total;
+# - total and 4+5: with each match's bastion as a top player's for its type (BASTION_TYPE_TIMES:
+#   Ranked gives the type, not the layout), so that a run's bastion can be its route's time;
 # - the parts (see RANK_PARTS); the End uncapped (Ranked has no explosive counts), against W_10.
 #   A run's End is ranked against what a top player is expected to take with its explosives and
 #   pearls instead (bucket 10's expected: W_10, C with a forced one cycle, or the multi-cycle median).
 # Top 30 is the top-player sample's own medians. Below Iron I is Coal (its runs vary too much).
 # (tier, {"total" or part: time / top-player time}), worst first.
 RANKS = [
-    ("Iron I", {"total": 2.654, "1+2": 2.09, "4+5": 2.291, "7": 1.993, "8": 2.681, "9": 5.178, "End": 2.793}),
-    ("Iron II", {"total": 2.396, "1+2": 1.948, "4+5": 2.121, "7": 1.918, "8": 2.345, "9": 4.4, "End": 2.78}),
-    ("Iron III", {"total": 2.177, "1+2": 1.819, "4+5": 1.959, "7": 1.846, "8": 2.075, "9": 3.762, "End": 2.751}),
-    ("Gold I", {"total": 1.992, "1+2": 1.704, "4+5": 1.809, "7": 1.776, "8": 1.858, "9": 3.239, "End": 2.695}),
-    ("Gold II", {"total": 1.834, "1+2": 1.602, "4+5": 1.674, "7": 1.708, "8": 1.683, "9": 2.809, "End": 2.587}),
-    ("Gold III", {"total": 1.7, "1+2": 1.511, "4+5": 1.554, "7": 1.643, "8": 1.543, "9": 2.457, "End": 2.397}),
-    ("Emerald I", {"total": 1.587, "1+2": 1.43, "4+5": 1.45, "7": 1.58, "8": 1.429, "9": 2.168, "End": 2.116}),
-    ("Emerald II", {"total": 1.49, "1+2": 1.359, "4+5": 1.361, "7": 1.519, "8": 1.338, "9": 1.932, "End": 1.783}),
-    ("Emerald III", {"total": 1.408, "1+2": 1.296, "4+5": 1.286, "7": 1.46, "8": 1.265, "9": 1.737, "End": 1.48}),
-    ("Diamond I", {"total": 1.323, "1+2": 1.228, "4+5": 1.209, "7": 1.389, "8": 1.193, "9": 1.543, "End": 1.224}),
-    ("Diamond II", {"total": 1.241, "1+2": 1.16, "4+5": 1.14, "7": 1.308, "8": 1.128, "9": 1.365, "End": 1.08}),
-    ("Diamond III", {"total": 1.168, "1+2": 1.096, "4+5": 1.081, "7": 1.218, "8": 1.076, "9": 1.214, "End": 1.022}),
-    ("Netherite", {"total": 1.107, "1+2": 1.04, "4+5": 1.037, "7": 1.122, "8": 1.036, "9": 1.095, "End": 1.005}),
-    ("Top 30", {"total": 1.045, "1+2": 0.983, "4+5": 0.993, "7": 1.008, "8": 0.995, "9": 0.993, "End": 0.994}),
+    ("Iron I", {"total": 2.828, "1+2": 2.168, "4+5": 2.51, "7+8": 2.679, "9": 5.629, "End": 2.797}),
+    ("Iron II", {"total": 2.545, "1+2": 2.017, "4+5": 2.313, "7+8": 2.417, "9": 4.77, "End": 2.788}),
+    ("Iron III", {"total": 2.306, "1+2": 1.882, "4+5": 2.129, "7+8": 2.194, "9": 4.065, "End": 2.768}),
+    ("Gold I", {"total": 2.102, "1+2": 1.76, "4+5": 1.96, "7+8": 2.005, "9": 3.487, "End": 2.728}),
+    ("Gold II", {"total": 1.93, "1+2": 1.652, "4+5": 1.809, "7+8": 1.843, "9": 3.013, "End": 2.649}),
+    ("Gold III", {"total": 1.784, "1+2": 1.555, "4+5": 1.676, "7+8": 1.706, "9": 2.625, "End": 2.504}),
+    ("Emerald I", {"total": 1.659, "1+2": 1.469, "4+5": 1.56, "7+8": 1.588, "9": 2.306, "End": 2.267}),
+    ("Emerald II", {"total": 1.554, "1+2": 1.393, "4+5": 1.46, "7+8": 1.489, "9": 2.044, "End": 1.951}),
+    ("Emerald III", {"total": 1.465, "1+2": 1.327, "4+5": 1.376, "7+8": 1.404, "9": 1.83, "End": 1.623}),
+    ("Diamond I", {"total": 1.389, "1+2": 1.268, "4+5": 1.306, "7+8": 1.331, "9": 1.654, "End": 1.36}),
+    ("Diamond II", {"total": 1.296, "1+2": 1.193, "4+5": 1.222, "7+8": 1.242, "9": 1.447, "End": 1.135}),
+    ("Diamond III", {"total": 1.224, "1+2": 1.131, "4+5": 1.159, "7+8": 1.173, "9": 1.294, "End": 1.047}),
+    ("Netherite", {"total": 1.152, "1+2": 1.066, "4+5": 1.1, "7+8": 1.102, "9": 1.149, "End": 1.011}),
+    ("Top 30", {"total": 1.062, "1+2": 0.983, "4+5": 1.033, "7+8": 1.012, "9": 0.993, "End": 0.994}),
 ]
 # The parts ranked, by bucket. Buckets 3 and 6 aren't: they vary little with skill-level (from
-# Iron to the top 30, less than the run-to-run noise). Ranked can't tell buckets 4 and 5 apart.
-RANK_PARTS = {"1+2": (1, 2), "4+5": (4, 5), "7": (7,), "8": (8,), "9": (9,), "End": (10,)}
-RANK_PART_NAMES = {"1+2": "Overworld", "4+5": "Bastion to fortress", "7": "First rod to blind",
-                   "8": "Blind to stronghold", "9": "Stronghold to End", "End": "End"}
+# Iron to the top 30, less than the run-to-run noise).
+# 1+2: the structure can be left at any point; 4+5: Ranked can't tell them apart; 7+8: the
+# player can blind at any point from 1 to 6 rods.
+RANK_PARTS = {"1+2": (1, 2), "4+5": (4, 5), "7+8": (7, 8), "9": (9,), "End": (10,)}
+RANK_PART_NAMES = {"1+2": "Overworld", "4+5": "Bastion and Structure 1 to 2", "7+8": "First rod to stronghold",
+                   "9": "Stronghold to End", "End": "End"}
 UNRANKED_BUCKETS = (3, 6)
 
 
 def rank_for(ratio, key):
-    """The best tier whose typical time / top-player time ("total" or a part) the run's matches or
-    beats; "Coal" below Iron I."""
+    """The best tier whose level (the time / top-player time, "total" or a part, of a run at the
+    tier's lower Elo edge) the run's matches or beats; "Coal" below Iron I."""
     best = "Coal"
     for name, ratios in RANKS:
         if ratio <= ratios[key]:
@@ -173,6 +212,120 @@ def _num(text):
 def _seconds(text):
     ms = parse_time(text) if text else None
     return None if ms is None else ms / 1000
+
+
+# ---- The bastion's route, by its type and layout ----
+# A top player's bastion (bucket 4) by route, in seconds. None: not set yet (W_4 is used).
+BASTION_TIMES = {
+    "housing_manhunt": 120,           # entered from the bottom (below y 56)
+    "housing_top_down": 112,          # entered from higher up
+    "treasure": 105,
+    "bridge": 114,                    # Donkey Kong, Soog or triple-to-chalice: about the same
+    "bridge_tnt_dk_soog": 101,        # Bridge with TNT: a little faster, only for DK or Soog
+    "stables_gap_left": 133,          # no triple: the gold gap (left if both)
+    "stables_gap_right": 139,         # a little longer: down the stairs
+    "stables_triple_gap_left": 133,   # one triple, then the gold gap
+    "stables_triple_gap_right": 139,
+    "stables_triple_only": 75,       # one triple, no gold gap
+    "stables_double_triple_connected": 92,  # two triples side by side
+    "stables_double_triple_divorced": 110,   # left and right triples, the middle not
+    "stables_triple_triple": 118,     # all three triples
+}
+HOUSING_MANHUNT_Y = 56
+
+
+def bastion_route(kind, layout, entry_y=None, tnt=None, via_triple=None):
+    """The route a top player takes through the bastion (a BASTION_TIMES key), from the columns
+    bastion_type, bastion_layout, bastion_entry_y, tnt_at_nether and bastion_via_triple; None if
+    unknown, or for a stables with no triple and no gold gap (no gold: no route)."""
+    if kind == "bridge":
+        # Entered from the triple: triple-to-chalice, TNT or not. Otherwise Donkey Kong or Soog,
+        # quicker with TNT (any, at nether enter).
+        return "bridge_tnt_dk_soog" if tnt and not via_triple else "bridge"
+    if kind == "treasure":
+        return "treasure"
+    if kind == "housing":
+        if entry_y is None:
+            return None
+        return "housing_manhunt" if entry_y < HOUSING_MANHUNT_Y else "housing_top_down"
+    if kind != "stables" or not layout or ", gold " not in layout:
+        return None
+    ramparts, gold = layout.split(", gold ")
+    triples = [i for i, r in enumerate(ramparts.split(" / ")) if r == "triple"]
+    gap = {"left": "left", "both": "left", "right": "right"}.get(gold)  # the left gap is quicker
+    if len(triples) == 3:
+        return "stables_triple_triple"
+    if len(triples) == 2:
+        return "stables_double_triple_divorced" if triples == [0, 2] else "stables_double_triple_connected"
+    if len(triples) == 1:
+        return f"stables_triple_gap_{gap}" if gap else "stables_triple_only"
+    return f"stables_gap_{gap}" if gap else None
+
+
+SIDES = ("Left", "Middle", "Right")
+
+
+def bastion_route_name(route, layout=None, via_triple=None, tnt=None):
+    """The route's name as shown (score page), e.g. "Stables Middle Triple to Left gap"."""
+    triples = []
+    if layout and ", gold " in layout:
+        triples = [SIDES[k] for k, r in enumerate(layout.split(", gold ")[0].split(" / ")) if r == "triple"]
+    gap = route.rsplit("_", 1)[-1].capitalize() if route and route.endswith(("_left", "_right")) else None
+    if route is None:
+        return "Stables: no route (no triple, no good gap)" if layout and "gold neither" in layout else None
+    if route in ("bridge", "bridge_tnt_dk_soog"):
+        if route == "bridge" and via_triple:
+            return "Bridge Triple to chalice"
+        # Seen from the bridge: Donkey Kong with a left triple, else Soog ("+": read before left and right).
+        name = ("Bridge Donkey Kong or Soog" if not layout or " / " not in layout
+                else "Bridge Donkey Kong" if layout.split(" / ")[0] == "triple" else "Bridge Soog")
+        return f"{name} with TNT" if route == "bridge_tnt_dk_soog" else name
+    if route == "stables_triple_gap_left" or route == "stables_triple_gap_right":
+        return f"Stables {triples[0] if triples else '?'} Triple to {gap} gap"
+    if route == "stables_triple_only":
+        return f"Stables {triples[0] if triples else '?'} Single Triple"
+    return {
+        "housing_manhunt": "Housing Manhunt", "housing_top_down": "Housing Top-down", "treasure": "Treasure",
+        "stables_gap_left": "Stables Left good gap", "stables_gap_right": "Stables Right good gap",
+        "stables_double_triple_connected": "Stables Double Triple",
+        "stables_double_triple_divorced": "Stables Double Triple Divorced",
+        "stables_triple_triple": "Stables Triple triple",
+    }.get(route, route)
+
+
+def _stables_time():
+    """A top player's stables over its 108 configurations (3 kinds of rampart in each of 3 places,
+    gold or not in each of 2 gaps), each taken as equally likely; the 8 with no route (no triple,
+    no gold gap) left out."""
+    times = [BASTION_TIMES[route]
+             for left in ("single", "double", "triple") for middle in ("single", "double", "triple")
+             for right in ("single", "double", "triple") for gold in ("both", "left", "right", "neither")
+             if (route := bastion_route("stables", f"{left} / {middle} / {right}, gold {gold}"))]
+    return sum(times) / len(times)
+
+
+# A top player's bastion by type when its route isn't known, and for the rank levels (Ranked gives
+# the bastion type, not its layout or the way in): housing manhunt and top-down half each, bridge
+# without TNT.
+BASTION_TYPE_TIMES = {
+    "housing": (BASTION_TIMES["housing_manhunt"] + BASTION_TIMES["housing_top_down"]) / 2,
+    "stables": _stables_time(),
+    "bridge": BASTION_TIMES["bridge"],
+    "treasure": BASTION_TIMES["treasure"],
+}
+
+
+def bastion_time(row):
+    """(route, a top player's bastion seconds) for a runs.csv row: the route's time; without a
+    route (or its time), the type's (BASTION_TYPE_TIMES); without the type, W_4."""
+    kind = row.get("bastion_type") or None
+    route = bastion_route(kind, row.get("bastion_layout") or None,
+                          _num(row.get("bastion_entry_y")), _num(row.get("tnt_at_nether")),
+                          _num(row.get("bastion_via_triple")))
+    time = BASTION_TIMES.get(route) if route else None
+    if time is None:
+        time = BASTION_TYPE_TIMES.get(kind, W[4])
+    return route, time
 
 
 def unscored_reason(row):
@@ -213,11 +366,12 @@ def score(row):
     structure = row.get("last_structure") or ""
     w1, w2 = OVERWORLD[structure]
     w = {1: w1, 2: w2, **W}
+    bastion_route_, w[4] = bastion_time(row)  # the bastion: its route's top-player time
     if multi:
         w[10] = multi[0]
     n = _num(row.get("fortress_to_stronghold"))
     d = {3: _num(row.get("to_first_structure")), 5: _num(row.get("bastion_to_fortress")),
-         7: n, 8: None if n is None else n * 8}
+         8: n}
     kills, rods = _num(row.get("blazes_killed")), _num(row.get("blaze_rods"))
     luck = None
     if kills is not None and rods is not None:
@@ -225,36 +379,54 @@ def score(row):
     fire_res = _num(row.get("fire_resistance"))
     pearls = _num(row.get("ender_pearls"))
     iron_pick = _num(row.get("iron_pick"))
+    obsidian, diamond_pick = _num(row.get("obsidian_at_bastion_exit")), _num(row.get("diamond_pickaxe"))
+    home = _num(row.get("kill_to_home"))
+    no_blind_portal = (obsidian is not None and obsidian < BLIND_PORTAL_OBSIDIAN
+                       and diamond_pick == 0 and home is not None)
+    home_to_stronghold = _num(row.get("home_to_stronghold"))
+    if no_blind_portal and home_to_stronghold is not None:
+        d[8] = home_to_stronghold  # the blind is at the home portal
 
     # ---- Seed difficulty ----
     f = {i: 1.0 for i in range(1, 11)}
-    openness = {i: _num(row.get(f"terrain_{i}")) for i in (3, 5, 7)}
-    g = {i: TERRAIN[terrain_level(openness[i])] if openness[i] is not None else 1.0 for i in (3, 5, 7)}
+    openness = {i: _num(row.get(f"terrain_{i}")) for i in (3, 5, 8, "home")}
+    g = {i: TERRAIN[terrain_level(openness[i])] if openness[i] is not None else 1.0 for i in (3, 5, 8, "home")}
     for i, (alpha, beta, d_bar) in FITS.items():
-        distance = d[i]
-        if distance is None:
-            if i != 7 or luck is None:
-                continue  # unknown distance (no ghost file, or the structures weren't in order)
-            distance = d_bar  # drop luck still counts; the stronghold is taken as average
-        extra = (luck or 0) if i == 7 else 0
-        f[i] = max(0.0, (alpha + beta * distance * g.get(i, 1.0) + extra) / (alpha + beta * d_bar))
+        if d[i] is None:
+            continue  # unknown distance (no ghost file, or the structures weren't in order)
+        f[i] = max(0.0, (alpha + beta * d[i] * g.get(i, 1.0)) / (alpha + beta * d_bar))
+    if luck is not None:  # bucket 7: the rods, and the drop luck
+        f[7] = max(0.0, (W[7] + luck) / W[7])
     ow = {1: _num(row.get("spawn_to_structure")), 2: _num(row.get("structure_to_portal"))}
     if structure in OVERWORLD_TRAVEL:
-        beta, *ranges = OVERWORLD_TRAVEL[structure]
-        for i, top in ((1, ranges[0]), (2, ranges[1])):
+        beta1, beta2, *ranges = OVERWORLD_TRAVEL[structure]
+        for i, beta, top in ((1, beta1, ranges[0]), (2, beta2, ranges[1])):
             if top is not None and ow[i] is not None and w[i] > 0:
                 f[i] = max(0.0, (w[i] + beta * (ow[i] - top / 2)) / w[i])
 
     # ---- Resource shortages ----
-    travel_short = min(18, max(0, COMFORTABLE_PEARLS - pearls)) if pearls is not None else 0
-    zeta = 0.0 if pearls is None or pearls >= 3 or multi else (0.75 if pearls == 2 else 1.0)
+    # Travel pearls: by the nether travel on this seed (an unknown distance taken as average).
+    travel = {5: d[5] if d[5] is not None else FITS[5][2], 8: d[8] if d[8] is not None else FITS[8][2]}
+    if no_blind_portal:
+        travel[7] = home
+    travel_blocks = sum(travel.values())
+    travel_pearls = travel_blocks / TRAVEL_BLOCKS_PER_PEARL
+    pearls_needed = EYE_PEARLS + ZERO_CYCLE_PEARLS + travel_pearls
+    travel_short = round(min(travel_pearls, max(0.0, pearls_needed - pearls)), 2) if pearls is not None else 0
+    per_travel_pearl = {i: round(TRAVEL_PEARL_S * b / travel_blocks, 2) for i, b in travel.items() if b} if travel_blocks else {}
+    # The zero cycle: by the pearls and leftover eyes held at End enter (unknown: no shortage).
+    end_pearls = _num(row.get("end_pearls"))
+    zeta = 0.0 if end_pearls is None or end_pearls >= ZERO_CYCLE_PEARLS or multi else (0.75 if end_pearls == 2 else 1.0)
+    home_blocks = round(home * g["home"], 1) if no_blind_portal else 0
     shortages = [
         ("Only 1 fire resistance potion", 1 if fire_res == 1 else 0, ONE_FIRE_RES),
         ("No fire resistance potions", 1 if fire_res == 0 else 0, NO_FIRE_RES),
         ("Only 3 or 4 explosives at End enter",
          1 if explosives is not None and 2 < explosives < EXPLOSIVES_NEEDED else 0, FEW_EXPLOSIVES),
-        ("Travel pearls short", travel_short, PER_TRAVEL_PEARL),
+        ("Travel pearls short", travel_short, per_travel_pearl),
         ("No iron pickaxe before the nether", 1 if iron_pick == 0 else 0, NO_IRON_PICK),
+        (f"Under {BLIND_PORTAL_OBSIDIAN} obsidian and no diamond pickaxe: back to the home portal (nether blocks, terrain-adjusted)",
+         home_blocks, HOME_TRAVEL),
     ]
 
     buckets = []
@@ -293,19 +465,29 @@ def score(row):
         "unranked_buckets": list(UNRANKED_BUCKETS),
         "buckets": buckets,
         "inputs": {
+            "bastion": {"type": row.get("bastion_type") or None, "layout": row.get("bastion_layout") or None,
+                        "route": bastion_route_, "time": w[4],
+                        "name": bastion_route_name(bastion_route_, row.get("bastion_layout") or None,
+                                                   _num(row.get("bastion_via_triple")))},
             "structure": structure, "structure_name": STRUCTURE_NAMES[structure], "d3": d[3], "d8": d[8],
             "d1": ow[1], "d2": ow[2], "ow_travel": OVERWORLD_TRAVEL.get(structure),
             "terrain": {str(i): {"open": openness[i], "level": terrain_level(openness[i]), "g": g[i]}
-                        for i in (3, 5, 7)}, "d5": d[5], "n": d[7],
+                        for i in (3, 5, 8, "home")}, "d5": d[5], "n": n,
+            "obsidian_at_bastion_exit": obsidian, "diamond_pickaxe": diamond_pick, "home": home,
+            "home_to_stronghold": home_to_stronghold,
+            "no_blind_portal": no_blind_portal,
             "kills": kills, "rods": rods, "luck": luck, "fire_res": fire_res, "pearls": pearls,
-            "travel_short": travel_short, "zeta": zeta, "explosives": explosives, "iron_pick": iron_pick,
+            "travel_short": travel_short, "pearls_needed": pearls_needed, "travel_pearls": travel_pearls,
+            "travel_blocks": travel_blocks, "zeta": zeta, "end_pearls": end_pearls, "explosives": explosives, "iron_pick": iron_pick,
             "final_rta": final, "end_time": end_time, "one_cycle_hit": hit,
             "multi_cycle": None if not multi else {"median": multi[0], "p90": multi[1]},
         },
         "shortages": [{"name": name, "x": x, "gamma": {str(k): v for k, v in gamma.items()}}
                       for name, x, gamma in shortages],
         "constants": {"C": C, "fits": {str(k): v for k, v in FITS.items()}, "blaze_s": BLAZE_S, "strays": STRAYS,
-                      "comfortable_pearls": COMFORTABLE_PEARLS, "explosives_needed": EXPLOSIVES_NEEDED,
+                      "eye_pearls": EYE_PEARLS, "zero_cycle_pearls": ZERO_CYCLE_PEARLS,
+                      "travel_blocks_per_pearl": TRAVEL_BLOCKS_PER_PEARL, "explosives_needed": EXPLOSIVES_NEEDED,
                       "multi_cycle": {str(k): v for k, v in MULTI_CYCLE.items()},
-                      "terrain_cutoffs": TERRAIN_CUTOFFS, "terrain": TERRAIN},
+                      "terrain_cutoffs": TERRAIN_CUTOFFS, "terrain": TERRAIN,
+                      "blind_portal_obsidian": BLIND_PORTAL_OBSIDIAN},
     }

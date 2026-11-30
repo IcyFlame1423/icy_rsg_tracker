@@ -45,19 +45,19 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(model.rank_for(netherite["total"], "total"), "Netherite")
         self.assertEqual(model.rank_for(netherite["total"] + 0.01, "total"), "Diamond III")
         self.assertEqual(model.rank_for(model.RANKS[0][1]["total"] + 0.01, "total"), "Coal")
-        self.assertEqual(model.rank_for(1.0, "8"), "Netherite")    # 1.0x: between top 30 and Netherite
+        self.assertEqual(model.rank_for(1.0, "9"), "Netherite")    # 1.0x: between top 30 and Netherite
         for key in ("total", *model.RANK_PARTS):                   # every level better than the one before
             values = [ratios[key] for _, ratios in model.RANKS]
             self.assertEqual(values, sorted(values, reverse=True), key)
 
     def test_a_tier_takes_longer_on_a_longer_seed(self):
-        """Every bucket 1.45x what a top player is expected to take (between Emerald II's 1.49 and
-        Emerald III's 1.41) is Emerald II on an average seed and on a far stronghold alike: a
+        """Every bucket 1.50x what a top player is expected to take (between Emerald II's 1.554 and
+        Emerald III's 1.465) is Emerald II on an average seed and on a far stronghold alike: a
         tier's time scales with the seed instead of adding fixed seconds."""
         ranks = []
         for far in ("168.125", "300"):
             expected = {b["bucket"]: b["expected"] for b in model.score(row(fortress_to_stronghold=far))["buckets"]}
-            t = {i: expected[i] * 1.45 for i in expected}
+            t = {i: expected[i] * 1.50 for i in expected}
             clock = lambda s: f"{int(s // 60)}:{s % 60:06.3f}"
             r = row(fortress_to_stronghold=far, final_rta=clock(sum(t.values())),
                     **{f"bucket_{i}": clock(t[i]) for i in range(1, 10)})
@@ -71,6 +71,120 @@ class ScoreTest(unittest.TestCase):
             self.assertIn(part["rank"], ("Top 30", "Netherite"), part["name"])
         self.assertEqual(sc["unranked_buckets"], [3, 6])
 
+    def test_no_blind_portal_adds_the_way_home_to_bucket_7(self):
+        """Under 20 obsidian leaving the bastion and no diamond pickaxe: bucket 7 is allowed the way
+        from the last blaze kill to the home portal, at bucket 5's speed, times its terrain."""
+        def expected_7(**kw):
+            r = row(kill_to_home="100", terrain_home="60", **kw)
+            return next(b["expected"] for b in model.score(r)["buckets"] if b["bucket"] == 7)
+        home = model.FITS[5][1] * 100 * model.TERRAIN["good"]
+        self.assertAlmostEqual(expected_7(obsidian_at_bastion_exit="12", diamond_pickaxe="0"),
+                               model.W[7] + home, places=3)
+        self.assertAlmostEqual(expected_7(obsidian_at_bastion_exit="20", diamond_pickaxe="0"), model.W[7], places=3)
+        self.assertAlmostEqual(expected_7(obsidian_at_bastion_exit="0", diamond_pickaxe="1"), model.W[7], places=3)
+        self.assertAlmostEqual(expected_7(), model.W[7], places=3)  # unknown: no shortage
+
+    def test_no_blind_portal_starts_bucket_8_at_the_home_portal(self):
+        """The blind is at the home portal, so bucket 8's nether travel to the stronghold is from
+        there (300 nether blocks), not from the fortress (168)."""
+        def expected_8(**kw):
+            r = row(kill_to_home="100", home_to_stronghold="300", ender_pearls="40", **kw)  # pearls to spare
+            return next(b["expected"] for b in model.score(r)["buckets"] if b["bucket"] == 8)
+        alpha, beta, d_bar = model.FITS[8]
+        self.assertAlmostEqual(expected_8(obsidian_at_bastion_exit="12", diamond_pickaxe="0"),
+                               model.W[8] * (alpha + beta * 300) / (alpha + beta * d_bar), places=3)
+        self.assertAlmostEqual(expected_8(obsidian_at_bastion_exit="20", diamond_pickaxe="0"),
+                               model.W[8] * (alpha + beta * 168.125) / (alpha + beta * d_bar), places=3)
+
+    def test_bucket_8_in_nether_blocks_and_its_terrain(self):
+        """The fit in nether blocks is the overworld fit (0.06953 s per block, median 1345) / 8,
+        and the terrain between the blind and stronghold portals scales the time per block."""
+        alpha, beta, d_bar = model.FITS[8]
+        self.assertAlmostEqual(beta / 8, 0.06953, places=6)
+        self.assertAlmostEqual(d_bar * 8, 1345, places=6)
+        b8 = {o: model.score(row(fortress_to_stronghold="250", terrain_8=o))["buckets"][7]["expected"]
+              for o in ("", "20", "80")}
+        self.assertAlmostEqual(b8["20"], model.W[8] * (alpha + beta * 250 * model.TERRAIN["poor"]) / (alpha + beta * d_bar), places=3)
+        self.assertLess(b8["80"], b8[""])  # good terrain: quicker than unknown (x1)
+
+    def test_bastion_route_names(self):
+        name = model.bastion_route_name
+        self.assertEqual(name("stables_gap_left", "single / double / single, gold both"), "Stables Left good gap")
+        self.assertEqual(name("stables_gap_right", "single / double / single, gold right"), "Stables Right good gap")
+        self.assertEqual(name("stables_triple_gap_left", "double / triple / single, gold left"), "Stables Middle Triple to Left gap")
+        self.assertEqual(name("stables_triple_gap_right", "single / single / triple, gold right"), "Stables Right Triple to Right gap")
+        self.assertEqual(name("stables_triple_only", "triple / double / single, gold neither"), "Stables Left Single Triple")
+        self.assertEqual(name("stables_double_triple_connected", "single / triple / triple, gold left"), "Stables Double Triple")
+        self.assertEqual(name("stables_double_triple_divorced", "triple / single / triple, gold both"),
+                         "Stables Double Triple Divorced")
+        self.assertEqual(name(None, "single / double / single, gold neither"), "Stables: no route (no triple, no good gap)")
+        self.assertEqual(name("bridge", "single / triple", via_triple=1), "Bridge Triple to chalice")
+        self.assertEqual(name("bridge", "triple / single", via_triple=0), "Bridge Donkey Kong")   # left triple
+        self.assertEqual(name("bridge", "triple / triple"), "Bridge Donkey Kong")
+        self.assertEqual(name("bridge", "single / triple"), "Bridge Soog")
+        self.assertEqual(name("bridge_tnt_dk_soog", "single / single"), "Bridge Soog with TNT")
+        self.assertEqual(name("bridge", "single + triple"), "Bridge Donkey Kong or Soog")  # read before left and right
+
+    def test_bastion_routes(self):
+        route = model.bastion_route
+        self.assertEqual(route("bridge", "single / single"), "bridge")
+        self.assertEqual(route("bridge", "triple / single", tnt=1), "bridge_tnt_dk_soog")
+        self.assertEqual(route("bridge", "triple / single", tnt=1, via_triple=1), "bridge")  # TTC: TNT doesn't help
+        self.assertEqual(route("bridge", "single / triple", tnt=0, via_triple=0), "bridge")
+        self.assertEqual(route("treasure", ""), "treasure")
+        self.assertEqual(route("housing", "ruin", entry_y=40), "housing_manhunt")
+        self.assertEqual(route("housing", "single", entry_y=56), "housing_top_down")
+        self.assertIsNone(route("housing", "single"))  # height unknown
+        for layout, expected in (
+                ("single / double / single, gold right", "stables_gap_right"),
+                ("single / double / single, gold both", "stables_gap_left"),
+                ("single / double / single, gold neither", None),  # no gold: no route
+                ("single / single / triple, gold left", "stables_triple_gap_left"),
+                ("triple / single / double, gold right", "stables_triple_gap_right"),
+                ("double / triple / single, gold neither", "stables_triple_only"),
+                ("triple / triple / single, gold left", "stables_double_triple_connected"),
+                ("single / triple / triple, gold neither", "stables_double_triple_connected"),
+                ("triple / double / triple, gold both", "stables_double_triple_divorced"),
+                ("triple / triple / triple, gold neither", "stables_triple_triple")):
+            self.assertEqual(route("stables", layout), expected, layout)
+        # Times not set yet: W_4.
+        self.assertEqual(model.bastion_time({"bastion_type": "bridge", "tnt_at_nether": "1"}),
+                         ("bridge_tnt_dk_soog", model.BASTION_TIMES["bridge_tnt_dk_soog"]))
+        self.assertEqual(model.bastion_time({"bastion_type": "bridge", "tnt_at_nether": "0"}),
+                         ("bridge", model.BASTION_TIMES["bridge"]))
+        self.assertEqual(model.bastion_time({}), (None, model.W[4]))  # unknown: W_4
+
+    def test_travel_pearls_by_distance(self):
+        """12 pearls for the eyes, 3 for a zero cycle, and 1 per 49.35 nether blocks of travel
+        (an average seed: 6, 21 in all); 10 s per travel pearl short, split by distance."""
+        avg = model.score(row(ender_pearls="21"))
+        self.assertAlmostEqual(avg["inputs"]["pearls_needed"], 21, places=6)
+        self.assertEqual(avg["inputs"]["travel_short"], 0)
+        far = model.score(row(ender_pearls="21", bastion_to_fortress="128", fortress_to_stronghold="464.25"))
+        self.assertAlmostEqual(far["inputs"]["travel_pearls"], 12, places=2)   # twice the travel
+        self.assertAlmostEqual(far["inputs"]["travel_short"], 6, places=2)
+        gamma = next(s["gamma"] for s in far["shortages"] if s["name"] == "Travel pearls short")
+        self.assertAlmostEqual(gamma["5"] + gamma["8"], 10, places=1)
+        self.assertAlmostEqual(gamma["5"], 10 * 128 / (128 + 464.25), places=2)
+        few = model.score(row(ender_pearls="10"))  # below the eyes and zero cycle: all travel short
+        self.assertAlmostEqual(few["inputs"]["travel_short"], 6, places=2)
+
+    def test_zeta_from_pearls_and_eyes_at_end_enter(self):
+        zeta = lambda **kw: model.score(row(**kw))["inputs"]["zeta"]
+        self.assertEqual(zeta(ender_pearls="40", end_pearls="1"), 1.0)  # many held once: not what counts
+        self.assertEqual(zeta(end_pearls="2"), 0.75)
+        self.assertEqual(zeta(end_pearls="3"), 0.0)
+        self.assertEqual(zeta(), 0.0)  # unknown
+
+    def test_bucket_4_is_the_bastion_routes_time(self):
+        def expected_4(**kw):
+            return next(b["expected"] for b in model.score(row(**kw))["buckets"] if b["bucket"] == 4)
+        self.assertEqual(expected_4(bastion_type="stables", bastion_layout="double / triple / single, gold neither"),
+                         model.BASTION_TIMES["stables_triple_only"])
+        self.assertAlmostEqual(expected_4(bastion_type="stables"), model.BASTION_TYPE_TIMES["stables"])  # no layout
+        self.assertAlmostEqual(expected_4(), model.W[4])  # no bastion known: the four types' average
+        self.assertAlmostEqual(model.W[4], sum(model.BASTION_TYPE_TIMES.values()) / 4, places=2)
+
     def test_the_end_is_ranked_against_its_explosives_and_pearls(self):
         """A top player's End for the run's resources is 1.0x on the End part: a one cycle (C)
         with 3 explosives or 1 pearl, the two cycle's median with 2 explosives, and so on."""
@@ -80,7 +194,7 @@ class ScoreTest(unittest.TestCase):
             total = inputs["final_rta"] - inputs["end_time"] + end_s
             r["final_rta"] = f"{int(total // 60)}:{total % 60:06.3f}"
             return next(p for p in model.score(r)["parts"] if p["part"] == "End")
-        for end_s, kw in ((model.C, {"explosives": "3"}), (model.C, {"ender_pearls": "1"}),
+        for end_s, kw in ((model.C, {"explosives": "3"}), (model.C, {"end_pearls": "1"}),
                           (model.MULTI_CYCLE[2][0], {"explosives": "2"}),
                           (model.MULTI_CYCLE[0][0], {"explosives": "0"}),
                           (model.W[10], {})):
@@ -92,17 +206,18 @@ class ScoreTest(unittest.TestCase):
 
     def test_overworld_distance_at_a_travel_speed(self):
         far = model.score(row(spawn_to_structure="64", structure_to_portal="160"))["buckets"]
-        self.assertAlmostEqual(far[0]["expected"] - model.OVERWORLD["shipwreck"][0], 0.15 * 32, places=2)   # shipwreck: 0.15 s/block
-        self.assertAlmostEqual(far[1]["expected"] - model.OVERWORLD["shipwreck"][1], 0.15 * 80, places=2)
+        swim_run = 1 / ((model.SWIM + model.SPRINT_JUMP) / 2)   # shipwreck: to it half swimming, half sprint jumping
+        self.assertAlmostEqual(far[0]["expected"] - model.OVERWORLD["shipwreck"][0], swim_run * 32, places=2)
+        self.assertAlmostEqual(far[1]["expected"] - model.OVERWORLD["shipwreck"][1], 80 / model.BOAT, places=2)  # by boat
         rp = model.score(row(last_structure="ruined_portal", spawn_to_structure="0", structure_to_portal="300"))
-        self.assertAlmostEqual(rp["buckets"][0]["expected"], model.OVERWORLD["ruined_portal"][0] - 0.2 * 24, places=2)
+        self.assertAlmostEqual(rp["buckets"][0]["expected"], model.OVERWORLD["ruined_portal"][0] - 24 / model.SPRINT_JUMP, places=2)
         self.assertAlmostEqual(rp["buckets"][1]["f"], 1.0)  # the portal is the structure
 
     def test_a_far_stronghold_is_allowed_for(self):
         near, far = (model.score(row(fortress_to_stronghold=str(n)))["buckets"] for n in (60, 250))
         self.assertLess(near[7]["expected"], model.W[8])
         self.assertGreater(far[7]["expected"], model.W[8])
-        self.assertGreater(far[6]["expected"], near[6]["expected"])
+        self.assertEqual(far[6]["expected"], near[6]["expected"])  # bucket 7: the rods and the blind portal, no distance
 
     def test_terrain_scales_the_time_per_block(self):
         b = {lvl: model.score(row(terrain_3=str(o)))["buckets"][2]
@@ -128,7 +243,7 @@ class ScoreTest(unittest.TestCase):
     def test_a_one_cycle_that_hits_is_capped(self):
         b = self.end(300, explosives="4", one_cycle_hit="1")
         self.assertEqual((b["t"], b["expected"]), (model.C, model.C))  # a bad perch costs nothing
-        b = self.end(300, explosives="10", ender_pearls="1", one_cycle_hit="1")
+        b = self.end(300, explosives="10", end_pearls="1", one_cycle_hit="1")
         self.assertEqual(b["expected"], model.C)                     # no pearls: no zero cycle
 
     def test_a_missed_one_cycle_counts_in_full(self):

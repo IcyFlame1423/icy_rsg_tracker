@@ -32,7 +32,7 @@ export function rankLabel(rank, className = "") {
 /** "The model predicts that the run was as good as a run by an Emerald I player." */
 export function rankSentence(rank) {
   const lead = "The model predicts that the run was";
-  if (rank === "Coal") return `${lead} below a typical Iron I run (Coal level).`;
+  if (rank === "Coal") return `${lead} below an Iron I run (Coal level).`;
   if (rank === "Top 30") return `${lead} as good as a run by a top 30 player.`;
   const article = /^[AEIOU]/.test(rank) ? "an" : "a";  // an Iron I, an Emerald II
   return `${lead} as good as a run by ${article} ${rank} player.`;

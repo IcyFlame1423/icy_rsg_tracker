@@ -5,7 +5,8 @@ two chunks' centres crosses is read, and its blocks from y 30 to 90 are counted:
 is open (air, lava, and anything with nothing to dig through) is the route's openness. More open
 terrain is faster to cross; walls have to be dug through.
 
-Optionally (bucket 3, before fire resistance) a lava ocean counts as closed: a column with lava
+Optionally (before the bastion's fire resistance: bucket 3, and bucket 5 when the fortress
+comes first) a lava ocean counts as closed: a column with lava
 at the ocean's surface (y 31; the nether's sea level is 32) and nothing solid above it up to
 y 90 has to be bridged, so all its blocks in the band count as closed.
 
@@ -184,3 +185,117 @@ def has_structure(region_dir, x, z, name):
     starts = ((level or {}).get("Structures") or {}).get("Starts") or {}
     start = starts.get(name) or starts.get(f"minecraft:{name}")
     return bool(start) and start.get("id") != "INVALID"
+
+
+# ---- Bastions: type and layout, from the structure's pieces ----
+
+# A bastion's pieces name their templates (bastion/<group>/...). The groups by type:
+BASTION_TYPES = {"units": "housing", "hoglin_stable": "stables", "treasure": "treasure", "bridge": "bridge"}
+# The chests on each rampart template (from the 1.16.1 templates): single is 1 chest, double 2
+# single chests, triple a double chest and a single one, ruin none.
+RAMPARTS = {
+    "units/ramparts/ramparts_0": "triple", "units/ramparts/ramparts_1": "single", "units/ramparts/ramparts_2": "ruin",
+    "bridge/ramparts/rampart_0": "single", "bridge/ramparts/rampart_1": "triple",
+    "hoglin_stable/ramparts/ramparts_1": "triple", "hoglin_stable/ramparts/ramparts_2": "double",
+    "hoglin_stable/ramparts/ramparts_3": "single",
+}
+# Stables: the lower section under a side rampart has gold (side_wall_1, 12 gold blocks: a good
+# gap) or a chest and no gold (side_wall_0).
+GOLD_GAP = "hoglin_stable/walls/side_wall_1"
+# Bridge: the triple rampart and the plate on its side. Entering into them, at rampart height
+# (from y 56; not through the wall under it), is entering from the triple (triple-to-chalice).
+BRIDGE_TRIPLE = ("bridge/ramparts/rampart_1", "bridge/rampart_plates/plate_0")
+# Stables: the front (the starting stairs' side of the middle wall) for the start piece's rotation.
+FRONT = {"NONE": (1, 0), "CLOCKWISE_90": (0, 1), "CLOCKWISE_180": (-1, 0), "COUNTERCLOCKWISE_90": (0, -1)}
+BASTION_RADIUS = 6  # chunks around a point searched for the bastion's start
+
+
+def _centre(bb):
+    return (bb[0] + bb[3]) / 2, (bb[2] + bb[5]) / 2
+
+
+def _on(piece, base):
+    """Whether piece sits on base (its centre inside base's box, seen from above)."""
+    x, z = _centre(piece["BB"])
+    bb = base["BB"]
+    return bb[0] <= x <= bb[3] and bb[2] <= z <= bb[5]
+
+
+def bastion_at(region_dir, x, z, y=None):
+    """(type, layout, via_triple) of the bastion whose box holds nether block (x, z), or None if
+    no saved chunk nearby starts one that does. via_triple: for a bridge, whether (x, y, z) is in
+    its triple rampart or plate (BRIDGE_TRIPLE; None without y), else None. type: housing, stables, treasure or bridge.
+    layout:
+    - housing: the left rampart (ruin, single or triple; the right one is always a triple);
+    - bridge: its ramparts left and right, seen from the front (the bridge's side): "triple / single";
+    - stables: the ramparts left to right seen from the front (the starting stairs), then which
+      side gaps have gold ("single / single / triple, gold left");
+    - treasure: "" (always the same)."""
+    cache, cx0, cz0 = {}, math.floor(x) >> 4, math.floor(z) >> 4
+    for cx in range(cx0 - BASTION_RADIUS, cx0 + BASTION_RADIUS + 1):
+        for cz in range(cz0 - BASTION_RADIUS, cz0 + BASTION_RADIUS + 1):
+            starts = ((_chunk(region_dir, cx, cz, cache) or {}).get("Structures") or {}).get("Starts") or {}
+            start = starts.get("minecraft:bastion_remnant") or starts.get("bastion_remnant")
+            bb = (start or {}).get("BB")
+            if not start or start.get("id") == "INVALID" or not bb or not (bb[0] <= x <= bb[3] and bb[2] <= z <= bb[5]):
+                continue
+            pieces = []
+            for child in start.get("Children") or []:
+                location = (child.get("pool_element") or {}).get("location") or ""
+                if "bastion/" in location and child.get("BB"):
+                    pieces.append({"t": location.split("bastion/", 1)[1], "BB": child["BB"], "rot": child.get("rotation")})
+            if not pieces:
+                return None
+            kind = BASTION_TYPES.get(pieces[0]["t"].split("/")[0])
+            if not kind:
+                return None
+            via = _over_triple(pieces, x, z, y) if kind == "bridge" and y is not None else None
+            return kind, _layout(kind, pieces), via
+    return None
+
+
+def _over_triple(pieces, x, z, y):
+    """Whether (x, y, z) is in the triple rampart or its plate (at or above its bottom: the
+    rampart starts at y 56, on its wall), within a block (positions aren't whole blocks)."""
+    return any(p["t"] in BRIDGE_TRIPLE and p["BB"][0] <= x <= p["BB"][3] + 1 and p["BB"][2] <= z <= p["BB"][5] + 1
+               and y >= p["BB"][1] for p in pieces)
+
+
+def _layout(kind, pieces):
+    ramparts = [p for p in pieces if p["t"] in RAMPARTS]
+    if kind == "bridge":
+        # The front is the side the bridge sticks out from the entrance; left and right as seen
+        # from there (looking along the bridge at the bastion).
+        entrance = next((p for p in pieces if p["t"] == "bridge/starting_pieces/entrance_base"), None)
+        bridge = next((p for p in pieces if p["t"] == "bridge/bridge_pieces/bridge"), None)
+        if not entrance or not bridge or len(ramparts) != 2:
+            return ""
+        (ex, ez), (bx, bz) = _centre(entrance["BB"]), _centre(bridge["BB"])
+        fx, fz = (1 if bx > ex else -1, 0) if abs(bx - ex) > abs(bz - ez) else (0, 1 if bz > ez else -1)
+        left = lambda p: (_centre(p["BB"])[0] - ex) * -fz + (_centre(p["BB"])[1] - ez) * fx > 0
+        ordered = sorted(ramparts, key=lambda p: not left(p))  # the left one first
+        return " / ".join(RAMPARTS[p["t"]] for p in ordered)
+    if kind == "housing":
+        walls = [p for p in pieces if p["t"] == "units/walls/connected_wall"]
+        left = next((p for p in ramparts if walls and _on(p, walls[0])), None)
+        return RAMPARTS[left["t"]] if left else ""
+    if kind == "stables":
+        base = next((p for p in pieces if p["t"] == "hoglin_stable/walls/wall_base"), None)
+        fx, fz = FRONT.get(pieces[0]["rot"] or "NONE", (1, 0))
+        if not base:
+            return ""
+        bx, bz = _centre(base["BB"])
+
+        def side(p):  # > 0 left, < 0 right, seen from the front (facing the way back from it)
+            x, z = _centre(p["BB"])
+            return (x - bx) * -fz + (z - bz) * fx
+        sides = {"left": [], "middle": [], "right": []}
+        for p in ramparts:
+            s = side(p)
+            sides["middle" if abs(s) < 4 else "left" if s > 0 else "right"].append(RAMPARTS[p["t"]])
+        gaps = [p for p in pieces if p["t"].startswith("hoglin_stable/walls/side_wall")]
+        gold = [("left" if side(p) > 0 else "right") for p in gaps if p["t"] == GOLD_GAP]
+        where = "both" if len(gold) == 2 else gold[0] if gold else "neither"
+        order = " / ".join(sides[k][0] if sides[k] else "?" for k in ("left", "middle", "right"))
+        return f"{order}, gold {where}"
+    return ""

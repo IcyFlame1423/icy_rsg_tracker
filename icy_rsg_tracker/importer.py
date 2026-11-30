@@ -9,6 +9,7 @@ row is replaced with the newer data. (latest_world.json can't be used to tell wh
 world is in progress: with SeedQueue it isn't updated when you play worlds from the wall.)
 """
 
+import json
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -37,6 +38,7 @@ class InstanceResult:
     updated: int = 0
     total: int = 0
     changed_ids: list = field(default_factory=list)  # run_ids added or updated
+    kept_without_record: int = 0  # a rebuild's runs whose record is gone, kept as they were
     rows: list = field(default_factory=list, repr=False)  # all rows, sorted by date
 
 
@@ -64,7 +66,7 @@ class _InstanceState:
         self.world_deaths = None  # {world name: WorldDeaths} from the game logs, read lazily
 
 
-def import_records(cfg, rebuild=False, ignored=None, write_unchanged=True):
+def import_records(cfg, rebuild=False, ignored=None, write_unchanged=True, progress=None):
     """Import new/changed records for every instance.
 
     ignored: optional dict {run_id: (mtime, reason)} kept between calls (by the watcher)
@@ -80,7 +82,10 @@ def import_records(cfg, rebuild=False, ignored=None, write_unchanged=True):
         records = [(e.name[:-5], e.stat().st_mtime, Path(e.path))
                    for e in entries if e.name.endswith(".json")]
 
-    for run_id, mtime, record_path in records:
+    worlds = {}  # instance name -> the worlds in its saves folder (hermes.saved_worlds)
+    for done, (run_id, mtime, record_path) in enumerate(records):
+        if progress and done % 25 == 0:  # progress(records done, records in all), for a rebuild's counter
+            progress(done, len(records))
         # Skip records already handled and unchanged since, without opening them.
         if run_id in ignored and ignored[run_id][0] == mtime:
             continue
@@ -132,20 +137,39 @@ def import_records(cfg, rebuild=False, ignored=None, write_unchanged=True):
             if death_times is not None:  # the log's deaths match the record's, one for one
                 death_resets = [d.respawn for d in world.deaths]
         old = state.previous.get(run_id)
-        key = hermes.play_log_key(instance.minecraft_dir, run.world_name)
+        world_in_logs = bool(run.deaths) and state.world_deaths.get(run.world_name) is not None
+        if instance.name not in worlds:
+            worlds[instance.name] = hermes.saved_worlds(instance.minecraft_dir)
+        key = hermes.play_log_key(instance.minecraft_dir, run.world_name, worlds[instance.name])
         if key and old and old["play_log_key"] == key:
             # The same play log as last time, read by the same version: keep what came from it
             # without opening it (this is most of a rebuild's time).
             row = runs_csv.run_to_row(run, death_counts, death_times, death_resets)
             row.update({c: old[c] for c in PLAY_LOG_COLUMNS})
         else:
-            play_log = hermes.read_play_log(instance.minecraft_dir, run.world_name) if key else None
+            play_log = hermes.read_play_log(instance.minecraft_dir, run.world_name, run.completed) if key else None
             row = runs_csv.run_to_row(run, death_counts, death_times, death_resets, play_log)
             if play_log:
                 row["play_log_key"] = key or ""
             elif old and _has_play_log(old):  # the world is gone now
                 row.update({c: old[c] for c in PLAY_LOG_COLUMNS})
+            if play_log and old and _has_play_log(old):
+                _keep_lost_play_log_columns(row, old, play_log["phases"])
+        if old and run.deaths and not world_in_logs:
+            _keep_lost_death_columns(row, old)
         state.by_id[run_id] = row
+
+    if progress:
+        progress(len(records), len(records))
+
+    if rebuild:
+        # A run whose record has been deleted since is kept as it was (a record that's there but
+        # not tracked any more is in `ignored`; one that couldn't be read is kept too).
+        for state in states.values():
+            for run_id, row in state.previous.items():
+                if run_id not in state.by_id and run_id not in ignored:
+                    state.by_id[run_id] = row
+                    state.result.kept_without_record += 1
 
     for instance in cfg.instances:
         result.awaiting_play_log += _recheck_play_logs(instance, states[instance.name])
@@ -165,6 +189,39 @@ def import_records(cfg, rebuild=False, ignored=None, write_unchanged=True):
     return result
 
 
+def _keep_lost_play_log_columns(row, old, phases_summary):
+    """When a play log is read again but a file its old values came from is gone (the ghost, or
+    the saved chunks; a reset run doesn't read the chunks), keep those old values instead of
+    blanking them."""
+    try:
+        had_ghost = bool(json.loads(old.get("phases") or "{}").get("distances"))
+    except ValueError:
+        had_ghost = False
+    if had_ghost and not phases_summary.get("distances"):
+        # No ghost now: no positions, so no distances, terrain, bastion or buried treasures.
+        for c in phases.GHOST_COLUMNS:
+            if old.get(c) and not row.get(c):
+                row[c] = old[c]
+        if old.get("last_structure") == "buried_treasure" and row.get("last_structure") != "buried_treasure":
+            for c in ("last_structure", "bucket_1", "bucket_2"):  # found from the ghost and the chunks
+                row[c] = old[c]
+        row["phases"] = old["phases"]  # its distances and structures came from the ghost
+    elif not phases_summary.get("chunks"):
+        for c in phases.CHUNK_COLUMNS:
+            if old.get(c) and not row.get(c):
+                row[c] = old[c]
+
+
+def _keep_lost_death_columns(row, old):
+    """When the game logs no longer have the world (deleted or rotated away), keep the death
+    split and times worked out from them before, if the record's death count is the same."""
+    if old.get("deaths") != row["deaths"]:
+        return
+    for c in ("deaths_with_respawn", "deaths_without_respawn", "death_times"):
+        if old.get(c) and not row.get(c):
+            row[c] = old[c]
+
+
 def _has_play_log(row):
     return row["beds"] != ""  # every play log gives the item counts, even if they're 0
 
@@ -180,7 +237,7 @@ def _recheck_play_logs(instance, state, now=None):
     for run_id, row in state.by_id.items():
         if _has_play_log(row) or row["date"] < since:
             continue
-        if log := hermes.read_play_log(instance.minecraft_dir, row["world_name"]):
+        if log := hermes.read_play_log(instance.minecraft_dir, row["world_name"], row["result"] == "finished"):
             row.update(runs_csv.play_log_columns(log))
             row["play_log_key"] = hermes.play_log_key(instance.minecraft_dir, row["world_name"]) or ""
             state.result.updated += 1

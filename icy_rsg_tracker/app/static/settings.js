@@ -155,8 +155,10 @@ function renderData() {
     h("p", {}, "Your CSVs are in ", h("code", {}, current.output_dir), "."),
     h("p", {}, "Settings are saved in ", h("code", {}, current.config_path), "."),
     h("p", { class: "sub" },
-      "Rebuild reads every SpeedRunIGT record again and rewrites each instance's runs.csv. Use it after changing " +
-      "world name patterns. Runs whose records were deleted are lost, but the old file is kept as runs.csv.bak."),
+      "Rebuild reads every SpeedRunIGT record, Hermes play log and game log again and rewrites each instance's " +
+      "runs.csv. Use it after changing world name patterns. Deleted files don't cost you anything: a run whose " +
+      "record is gone is kept as it was, and so are the values that came from a deleted world, Hermes file or log. " +
+      "The old file is kept as runs.csv.bak."),
     h("div", { class: "button-row" },
       h("button", { type: "button", class: "button", onclick: rebuild }, "Rebuild from records")),
   );
@@ -206,11 +208,26 @@ async function detect() {
 async function rebuild() {
   if (!confirm("Rebuild every runs.csv from the SpeedRunIGT records? The old files are kept as runs.csv.bak.")) return;
   setMessage("Rebuilding…");
+  // While it runs, show how many records are done: "Rebuilding… (1,250 / 5,728)".
+  let running = true;
+  const poll = async () => {
+    try {
+      const p = await getJSON("/api/rebuild");
+      if (running && p && p.total) setMessage(`Rebuilding… (${fmt.int(p.done)} / ${fmt.int(p.total)})`);
+    } catch { /* the next poll tries again */ }
+  };
+  const timer = setInterval(poll, 300);
   try {
     const result = await postJSON("/api/rebuild", {});
-    setMessage("Rebuilt: " + Object.entries(result.runs).map(([n, c]) => `${n} ${fmt.int(c)} runs`).join(", "), "ok");
+    running = false;
+    const kept = Object.entries(result.kept_without_record ?? {}).map(([n, c]) => `${n} ${fmt.int(c)}`).join(", ");
+    setMessage("Rebuilt: " + Object.entries(result.runs).map(([n, c]) => `${n} ${fmt.int(c)} runs`).join(", ")
+      + (kept ? ` (kept as they were, their record deleted: ${kept})` : ""), "ok");
   } catch (e) {
+    running = false;
     setMessage(e.message, "error");
+  } finally {
+    clearInterval(timer);
   }
 }
 

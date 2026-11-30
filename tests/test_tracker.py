@@ -56,11 +56,22 @@ class ParseRecordTest(unittest.TestCase):
             ("nether_travel_blind", 830_507), ("enter_stronghold", 830_507)])
         run = parse_record(rec, "x")
         self.assertEqual((run.splits["blind"], run.splits["stronghold"]), (676_951, 830_507))
-        # Home, back to the nether, then a real blind later: SpeedRunIGT's blind stands.
+        # Home before any rods, back to the nether, then a real blind later: SpeedRunIGT's
+        # blind stands.
         rec = make_record("Random Speedrun #1", T0, 900_000, timelines=[
             ("nether_travel", 300_000), ("nether_travel_home", 300_000),
             ("nether_travel_blind", 700_000), ("enter_stronghold", 830_507)])
         self.assertEqual(parse_record(rec, "x").splits["blind"], 700_000)
+        # Home after the rods (to measure the stronghold), back in, and a portal built next to
+        # the stronghold (#39124): the blind is leaving home, not the second portal.
+        for rods in ({"advancements": {"minecraft:nether/obtain_blaze_rod": adv(391_416)}},
+                     {"timelines_extra": [("enter_fortress", 388_766)]}):
+            rec = make_record("Random Speedrun #1", T0, 1_200_000, timelines=[
+                ("enter_nether", 166_440), *rods.get("timelines_extra", []),
+                ("nether_travel", 556_116), ("nether_travel_home", 556_116),
+                ("nether_travel_blind", 780_259), ("enter_stronghold", 787_228)],
+                advancements=rods.get("advancements"))
+            self.assertEqual(parse_record(rec, "x").splits["blind"], 556_116, rods)
 
     def test_splits_and_advancements(self):
         rec = make_record(
@@ -326,6 +337,36 @@ class ImportTest(unittest.TestCase):
         self.write("b", make_record("Random Speedrun #2", T0 + 5000, 1000))
         self.assertEqual(import_records(self.cfg).instances["speedrun"].total, 2)
 
+    def test_rebuild_keeps_runs_whose_record_is_deleted(self):
+        self.write("a", make_record("Random Speedrun #1", T0, 1000))
+        self.write("b", make_record("Random Speedrun #2", T0 + 5000, 1000))
+        import_records(self.cfg)
+        (self.cfg.records_dir / "a.json").unlink()
+        result = import_records(self.cfg, rebuild=True).instances["speedrun"]
+        self.assertEqual((result.total, result.kept_without_record), (2, 1))
+        self.assertEqual([r["world_name"] for r in self.rows()], ["Random Speedrun #1", "Random Speedrun #2"])
+        # A record that's still there but no longer tracked isn't kept.
+        self.write("b", make_record("Random Speedrun #2", T0 + 5000, 1000, cheats=True))
+        self.assertEqual(import_records(self.cfg, rebuild=True).instances["speedrun"].total, 1)
+
+    def test_values_kept_when_the_ghost_or_chunks_are_gone(self):
+        from icy_rsg_tracker import importer
+        old = {"phases": '{"overworld":{},"distances":true}', "spawn_to_structure": "40", "terrain_3": "55.0",
+               "bastion_type": "stables", "last_structure": "buried_treasure", "bucket_1": "0:16.000", "bucket_2": "1:20.000"}
+        # Read again without the ghost: the distances, terrain, bastion and buried treasure stay.
+        row = {"phases": '{"distances":false}', "spawn_to_structure": "", "terrain_3": "", "bastion_type": "",
+               "last_structure": "", "bucket_1": "0:00.000", "bucket_2": "1:36.000"}
+        importer._keep_lost_play_log_columns(row, old, {"distances": False, "chunks": False})
+        self.assertEqual(row, old)
+        # With the ghost but not the chunks (or a reset run): only the terrain and bastion stay.
+        row = {"phases": '{"distances":true}', "spawn_to_structure": "41", "terrain_3": "", "bastion_type": ""}
+        importer._keep_lost_play_log_columns(row, old, {"distances": True, "chunks": False})
+        self.assertEqual((row["spawn_to_structure"], row["terrain_3"], row["bastion_type"]), ("41", "55.0", "stables"))
+        # Everything there: what was read now counts, blanks included.
+        row = {"phases": '{"distances":true}', "spawn_to_structure": "41", "terrain_3": "", "bastion_type": ""}
+        importer._keep_lost_play_log_columns(row, old, {"distances": True, "chunks": True})
+        self.assertEqual((row["terrain_3"], row["bastion_type"]), ("", ""))
+
 
 class StatsTest(unittest.TestCase):
     """One session: worlds #1-#10 generated, 3 played (all enter nether, 1 finishes),
@@ -549,6 +590,16 @@ class DeathsTest(unittest.TestCase):
             self.assertEqual((row["deaths"], row["deaths_with_respawn"],
                               row["deaths_without_respawn"]), ("2", "2", "0"))
             self.assertTrue((cfg.instance_dir(cfg.instances[0]) / "log_cache.json").exists())
+
+            # The logs deleted (and the cache with them): a rebuild keeps the death split.
+            (mc / "logs" / "2026-11-24-1.log.gz").unlink()
+            (cfg.instance_dir(cfg.instances[0]) / "log_cache.json").unlink()
+            import_records(cfg, rebuild=True)
+            row = runs_csv.load_rows(cfg.runs_csv(cfg.instances[0]))[0]
+            self.assertEqual((row["deaths"], row["deaths_with_respawn"], row["deaths_without_respawn"]), ("2", "2", "0"))
+            with gzip.open(mc / "logs" / "2026-11-24-1.log.gz", "wt", encoding="utf-8") as f:
+                f.write("\n".join(log_world(7, body)) + "\n")
+            import_records(cfg, rebuild=True)  # the log back, and the cache
 
             # Second import of a changed record reads the .gz from the cache, not the file.
             os.utime(cfg.records_dir / "a.json", (time.time() + 10, time.time() + 10))

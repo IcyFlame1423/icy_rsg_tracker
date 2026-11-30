@@ -12,10 +12,10 @@ class RawMaterialsTest(unittest.TestCase):
             "0": ("minecraft:bucket", 1), "1": ("minecraft:iron_pickaxe", 1), "2": ("minecraft:oak_log", 2),
             "3": ("minecraft:stick", 3), "4": ("minecraft:gold_nugget", 9), "5": ("minecraft:dirt", 20),
             "6": ("minecraft:bread", 5), "7": ("minecraft:white_bed", 3), "8": ("minecraft:flint", 4),
-            "9": ("minecraft:stone_axe", 1), "10": ("minecraft:diamond", 2),
+            "9": ("minecraft:stone_axe", 1), "10": ("minecraft:diamond", 2), "11": ("minecraft:tnt", 2),
         })
         self.assertEqual(totals, {"planks": 8 + 1.5 + 1 + 1, "other_blocks": 20, "iron": 6, "gold": 1,
-                                  "diamonds": 2, "cobblestone": 3, "food": 5})
+                                  "diamonds": 2, "cobblestone": 3, "tnt": 2, "food": 5})
         self.assertEqual(parts["iron"], {"bucket": 1, "iron_pickaxe": 1})
 
     def test_blocks(self):
@@ -109,6 +109,101 @@ class PhaseTest(unittest.TestCase):
         self.assertEqual(self.p.summary(None)["nether"]["inventory"],
                          {"at": "bastion_exit", "slots": {"0": ["netherrack", 20], "1": ["ender_pearl", 12]}})
 
+    def test_a_fortress_before_the_bastion_without_rods_is_on_the_way_to_it(self):
+        """Into the nether in a fortress, to the bastion, back for rods: buckets 3 to 6 follow the
+        model's route (portal, bastion, fortress), not the order the structures were entered."""
+        def buckets():
+            columns = self.p.summary(None)["columns"]
+            return [columns[f"bucket_{i}"] for i in range(3, 8)]
+        self.dimension("overworld", "the_nether")
+        self.at(5000); self.structures("fortress")
+        self.at(20_000); self.structures()
+        self.at(30_000); self.structures("bastion_remnant")
+        self.at(100_000); self.structures()
+        self.at(40_000); self.structures("fortress")
+        self.at(20_000); self.inv(_3=("blaze_rod", 1)); self.stat("minecraft.picked_up:minecraft.blaze_rod")
+        self.at(30_000); self.dimension("the_nether", "overworld", {"x": 100, "y": 60, "z": 0}, {"x": 800, "y": 60, "z": 0})
+        self.assertEqual(buckets(), [55_000, 100_000, 40_000, 20_000, 30_000])
+        self.assertEqual(self.p.summary(None)["nether"]["to_structure"]["structure"], "bastion_remnant")
+
+    def test_rods_before_the_bastion_keep_the_fortress_first(self):
+        """Fortress first: the way from the fortress to the bastion is bucket 5 (the way between the
+        structures), and from the bastion to the blind bucket 7, with the rods."""
+        self.dimension("overworld", "the_nether")
+        self.at(30_000); self.structures("fortress")
+        self.at(15_000); self.inv(_3=("blaze_rod", 1)); self.stat("minecraft.picked_up:minecraft.blaze_rod")
+        self.at(50_000); self.structures()
+        self.at(25_000); self.structures("bastion_remnant")
+        self.at(120_000); self.structures()
+        self.at(20_000); self.dimension("the_nether", "overworld", {"x": 0, "y": 60, "z": 0}, {"x": 0, "y": 60, "z": 0})
+        s = self.p.summary(None)
+        self.assertEqual(s["nether"]["to_structure"]["structure"], "fortress")
+        self.assertEqual([s["columns"][f"bucket_{i}"] for i in range(3, 8)], [30_000, 120_000, 25_000, 15_000, 70_000])
+
+    def test_terrain_routes_go_between_structure_1_and_2(self):
+        """Bucket 3 portal to structure 1, 5 structure 1 to 2 (bucket 7 has no route: it's the
+        rods and the blind portal); a lava ocean is closed before the bastion. Positions here are the time, as x."""
+        def routes(fortress_first):
+            self.setUp()
+            self.inv(_0=("netherrack", 1))
+            self.dimension("overworld", "the_nether", {"x": 0, "y": 60, "z": 0}, {"x": 0, "y": 60, "z": 0})
+            marks = {}
+            first, second = ("fortress", "bastion_remnant") if fortress_first else ("bastion_remnant", "fortress")
+            for name in (first, second):
+                self.at(10_000); self.structures(name); marks[f"{name} in"] = self.t
+                if name == "fortress":
+                    self.at(10_000); self.inv(_3=("blaze_rod", 6)); self.stat("minecraft.picked_up:minecraft.blaze_rod")
+                self.at(10_000); self.structures(); marks[f"{name} out"] = self.t
+            self.at(10_000); self.dimension("the_nether", "overworld", {"x": -1, "y": 60, "z": 0}, {"x": -8, "y": 60, "z": 0})
+            got = self.p.terrain_routes(lambda time: {"x": time, "z": 0})
+            return {b: (start["x"], end["x"], closed) for b, (start, end, closed) in got.items()}, marks
+        got, m = routes(fortress_first=False)
+        self.assertEqual(got, {3: (0, m["bastion_remnant in"], True),
+                               5: (m["bastion_remnant out"], m["fortress in"], False)})
+        # Back into the nether through the blind portal, out at the stronghold: bucket 8's route.
+        self.at(10_000); self.dimension("overworld", "the_nether")
+        self.at(10_000); self.dimension("the_nether", "overworld", {"x": 300, "y": 60, "z": 0}, {"x": 2400, "y": 60, "z": 0})
+        self.at(10_000); self.structures("stronghold")
+        start, end, closed = self.p.terrain_routes(lambda time: {"x": time, "z": 0})[8]
+        self.assertEqual((start, end, closed), ({"x": -1, "z": 0}, {"x": 300, "z": 0}, False))
+        got, m = routes(fortress_first=True)
+        self.assertEqual(got, {3: (0, m["fortress in"], True),
+                               5: (m["fortress out"], m["bastion_remnant in"], True)})
+
+    def test_the_way_home_from_the_last_blaze_kill(self):
+        """Obsidian held leaving the bastion, and the last blaze killed before the blind to the home
+        portal (positions here are the time, as x; the home portal's nether side is x 0)."""
+        self.dimension("overworld", "the_nether", {"x": 0, "y": 60, "z": 0}, {"x": 0, "y": 60, "z": 0})
+        self.at(10_000); self.structures("bastion_remnant")
+        self.at(10_000); self.inv(_5=("obsidian", 8), _6=("obsidian", 4))
+        self.at(10_000); self.structures()
+        self.at(10_000); self.inv(_5=("obsidian", 20))     # after the bastion: doesn't count
+        self.at(10_000); self.structures("fortress")
+        self.at(10_000); self.stat("minecraft.killed:minecraft.blaze")
+        self.at(10_000); self.stat("minecraft.killed:minecraft.blaze"); last = self.t
+        self.inv(_3=("blaze_rod", 6))
+        self.at(10_000); self.dimension("the_nether", "overworld", {"x": 5, "y": 60, "z": 0}, {"x": 40, "y": 60, "z": 0})
+        self.at(10_000); self.dimension("overworld", "the_nether")
+        self.stat("minecraft.killed:minecraft.blaze")          # after the blind: not the last kill
+        self.assertEqual(self.p.summary(None)["columns"]["obsidian_at_bastion_exit"], 12)
+        start, end, closed = self.p.terrain_routes(lambda time: {"x": time, "z": 0})["home"]
+        self.assertEqual((start["x"], end, closed), (last, {"x": 0, "z": 0}, False))
+
+    def test_the_first_bastion_entered(self):
+        self.dimension("overworld", "the_nether")
+        self.at(10_000); self.structures("bastion_remnant"); first = self.t
+        self.at(10_000); self.structures()
+        self.at(60_000); self.structures("bastion_remnant")  # another visit later
+        self.assertEqual(self.p.bastion_entered_at, first)
+
+    def test_pearls_and_eyes_at_end_enter(self):
+        self.dimension("overworld", "the_nether")
+        self.inv(_1=("ender_pearl", 16), _2=("ender_eye", 12))
+        self.at(60_000); self.dimension("the_nether", "overworld", {"x": 0, "y": 60, "z": 0}, {"x": 0, "y": 60, "z": 0})
+        self.at(60_000); self.inv(_1=("ender_pearl", 1), _2=("ender_eye", 2))  # eyes placed, pearls thrown
+        self.dimension("overworld", "the_end")
+        self.assertEqual(self.p.summary(None)["columns"]["end_pearls"], 3)
+
     def test_inventory_at_fortress_enter_without_a_bastion(self):
         self.dimension("overworld", "the_nether")
         self.at(1000); self.inv(s0=("netherrack", 20))
@@ -118,6 +213,7 @@ class PhaseTest(unittest.TestCase):
 
     def test_blind_and_stronghold(self):
         self.dimension("overworld", "the_nether")
+        self.inv(_3=("blaze_rod", 7))
         self.at(60_000); self.dimension("the_nether", "overworld", {"x": 100, "y": 60, "z": 0}, {"x": 800, "y": 60, "z": 0})
         self.at(20_000); self.dimension("overworld", "the_nether")  # back in, to a portal nearer the stronghold
         self.at(30_000); self.dimension("the_nether", "overworld", {"x": 130, "y": 90, "z": 40}, {"x": 1040, "y": 60, "z": 320})
@@ -133,9 +229,38 @@ class PhaseTest(unittest.TestCase):
 
     def test_blind_portal_used_to_the_stronghold(self):
         self.dimension("overworld", "the_nether")
+        self.inv(_3=("ender_eye", 12))
         self.at(60_000); self.dimension("the_nether", "overworld", {"x": 100, "y": 60, "z": 0}, {"x": 800, "y": 60, "z": 0})
         self.at(60_000); self.structures("stronghold")
         self.assertEqual(self.p.summary(None)["nether"]["blind"]["distance"], 0)
+
+    def test_the_blind_needs_a_blaze_rod_powder_or_eye(self):
+        """The blind is the first moment in the overworld, after the nether, holding a blaze rod,
+        blaze powder or an eye of ender: leaving without one (or dying) isn't it."""
+        def buckets(p):
+            return {k: v for k, v in p.summary(None)["columns"].items() if k in ("bucket_7", "bucket_8")}
+        self.dimension("overworld", "the_nether")
+        self.at(10_000); self.structures("fortress")
+        self.at(10_000); self.dimension("the_nether", "overworld", {"x": 10, "y": 60, "z": 0}, {"x": 80, "y": 60, "z": 0})
+        self.assertEqual(self.p.exits, [])                  # out with nothing: not the blind
+        self.at(5000); self.dimension("overworld", "the_nether")
+        self.at(5000); self.inv(_3=("blaze_rod", 1)); self.stat("minecraft.picked_up:minecraft.blaze_rod")
+        self.at(20_000); self.send("respawn", {"was_alive": False}); self.inv(_3=None)  # died, rods lost
+        self.dimension("the_nether", "overworld", {"x": 20, "y": 60, "z": 0}, {"x": 0, "y": 70, "z": 0})
+        self.assertEqual(self.p.exits, [])                  # a death isn't the blind either
+        self.at(30_000); self.dimension("overworld", "the_nether")
+        self.at(10_000); self.inv(_3=("blaze_rod", 6)); self.stat("minecraft.picked_up:minecraft.blaze_rod")
+        self.at(40_000); self.dimension("the_nether", "overworld", {"x": 100, "y": 60, "z": 0}, {"x": 800, "y": 60, "z": 0})
+        self.assertEqual([e[0] for e in self.p.exits], [self.t])
+        self.at(60_000); self.structures("stronghold")
+        # Bucket 7 is from the first rod (the one lost too: getting them again counts) to the blind.
+        self.assertEqual(buckets(self.p), {"bucket_7": 100_000, "bucket_8": 60_000})
+
+    def test_the_blind_when_a_blaze_item_is_got_in_the_overworld(self):
+        self.dimension("overworld", "the_nether")
+        self.at(10_000); self.dimension("the_nether", "overworld", {"x": 100, "y": 60, "z": 0}, {"x": 800, "y": 60, "z": 0})
+        self.at(15_000); self.inv(_5=("ender_eye", 1))     # e.g. from a chest
+        self.assertEqual(self.p.exits, [(self.t, {"x": 100, "z": 0}, {"x": 800, "z": 0})])
 
     def test_seed_type_is_the_last_looted_structure_of_the_five(self):
         self.stat("minecraft.custom:minecraft.jump")        # the run's first event, at 1 s
@@ -189,6 +314,19 @@ class PhaseTest(unittest.TestCase):
         c = self.p.summary(None)["columns"]
         self.assertEqual(self.p.summary(None)["overworld"]["structures"], [{"structure": "buried_treasure", "looted": True}])
         self.assertEqual((c["last_structure"], c["bucket_1"]), ("buried_treasure", 27_000))  # the last close
+
+    def test_buried_treasure_reported_seconds_after_its_chest(self):
+        # Hermes can report the treasure (standing in its chest block) after the chest is opened,
+        # too late for the chest to count as opened on entering (run 44421): still looted.
+        self.stat("minecraft.custom:minecraft.jump")         # real time 1 s
+        self.at(20_000); self.chest()                        # opened at 21 s, closed at 21.5 s
+        self.at(4_000); self.structures("buried_treasure")   # 25.5 s
+        self.at(1_000); self.structures()                    # left at 26.5 s
+        self.at(60_000); self.dimension("overworld", "the_nether")
+        self.p.add_buried_treasures(lambda time: True)
+        c = self.p.summary(None)["columns"]
+        self.assertEqual(self.p.summary(None)["overworld"]["structures"], [{"structure": "buried_treasure", "looted": True}])
+        self.assertEqual((c["last_structure"], c["bucket_1"]), ("buried_treasure", 26_500))  # leaving its block
 
     def test_one_cycle_hit(self):
         for wait, hit in ((12_000, 1), (150_000, 0)):
@@ -245,7 +383,7 @@ class GhostTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             data = write_ghost(d, [(1000 + 50 * i, 3.0 * i, 4.0 * i) for i in range(11)])
             ghost = Ghost.read(Path(d), 1000)
-            self.assertEqual(ghost.position(1120), {"x": 6.0, "z": 8.0})  # the tick at or before
+            self.assertEqual(ghost.position(1120), {"x": 6.0, "y": 64.0, "z": 8.0})  # the tick at or before
             self.assertIsNone(ghost.position(900))                        # before the ghost starts
             self.assertIsNone(ghost.position(9000))                       # long after it ends
             (Path(d) / "ghosts" / "player.ghost").write_bytes(data[:-3])  # not whole records: not read

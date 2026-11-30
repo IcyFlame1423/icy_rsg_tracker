@@ -102,12 +102,19 @@ def parse_record(data, run_id):
 
 def _fix_home_portal_blind(splits, data, legit):
     """Leaving the nether through the portal you came in by is still a blind, but
-    SpeedRunIGT doesn't record it as one: it records nether_travel_home instead and then
-    fills in nether_travel_blind only on reaching the stronghold, at the very same time.
-    In that case the blind is when you left the nether."""
+    SpeedRunIGT doesn't record it as one: it records nether_travel_home instead, and
+    nether_travel_blind only on the next way out (a portal built nearer the stronghold) or,
+    walking there, on reaching the stronghold at the very same time. The blind is when you
+    left the nether, if that was after getting a blaze rod (else after the fortress):
+    leaving home before the rods is a trip back for something, and the later blind stands."""
     home = next((t["igt"] for t in data.get("timelines", [])
                  if t.get("name") == "nether_travel_home" and legit(t)), None)
-    if home is not None and splits.get("blind") is not None and splits.get("blind") == splits.get("stronghold"):
+    blind = splits.get("blind")
+    if home is None or blind is None or home >= blind:
+        return
+    rod = data.get("advancements", {}).get("minecraft:nether/obtain_blaze_rod", {})
+    rods_at = rod.get("igt") if rod.get("complete") and legit(rod) else splits.get("fortress")
+    if blind == splits.get("stronghold") or (rods_at is not None and home > rods_at):
         splits["blind"] = home
 
 
