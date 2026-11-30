@@ -98,7 +98,7 @@ offline too.
   real time across the session.
 - **Deaths:** with a respawn point (bed or anchor: a death reset) or without (back to world spawn),
   from the game log.
-- **Items and seed:** items are counted from your inventory as it changed, from Hermes' play log,
+- **Items:** items are counted from your inventory as it changed, from Hermes' play log,
   which is saved when you leave the world, so they can take a few seconds to show up after a run.
   The tracker never reads the ciphered live copy of the log.
 - **World data:** for completed runs only, the tracker reads the world's saved chunks for terrain
